@@ -1,0 +1,73 @@
+diff --git a/apps/web/lib/title-hub.ts b/apps/web/lib/title-hub.ts
+--- a/apps/web/lib/title-hub.ts
++++ b/apps/web/lib/title-hub.ts
+@@ -18,7 +18,9 @@
+   type PlaybackProgress,
+   type PreparedSeriesTarget,
+ } from "@media-track/workflow";
+-import { findDemoCandidateByTmdbId } from "./demo-candidates";
++import { findDemoCandidateByTmdbId } from "./demo-candidates";
++import { customMediaTitleKey, isCustomMediaProjectionId } from "@media-track/workflow";
++import { getCustomMediaProjection } from "./custom-media-library/service";
+ import {
+   aggregateAiring,
+   aggregateStateFromSeasons,
+@@ -698,8 +700,10 @@
+   totalEpisodes: number;
+   /** Set for an unreleased (reserved) movie; drives the 预定 badge + air date. */
+   releaseDate: string | null;
+-  state: LibraryWallStateValue;
+-  /** Orthogonal to `state`: still releasing. A `partial` + `airing` card shows
++  state: LibraryWallStateValue;
++  hasCustomMedia?: boolean;
++  hasNativeMedia?: boolean;
++  /** Orthogonal to `state`: still releasing. A `partial` + `airing` card shows
+    *  both ⚠️有缺集 and 追更中. */
+   airing: boolean;
+ }
+@@ -716,17 +720,23 @@
+   const scope = await getActiveWorkspaceScope(storageId);
+   await ensureDemoSeeded(repository);
+   const now = new Date().toISOString();
+-  const states = await repository.listTrackedSeasonStates(scope);
+-  const byTitle = new Map<number, typeof states>();
+-  for (const state of states) {
+-    const list = byTitle.get(state.title.tmdbId) ?? [];
+-    list.push(state);
+-    byTitle.set(state.title.tmdbId, list);
+-  }
++  const nativeStates = await repository.listTrackedSeasonStates(scope);
++  const custom = await getCustomMediaProjection(scope, nativeStates);
++  const states = [...nativeStates, ...custom.states];
++  const byTitle = new Map<string, typeof states>();
++  for (const state of states) {
++    const key = customMediaTitleKey(state.title.type, state.title.tmdbId);
++    const list = byTitle.get(key) ?? [];
++    list.push(state);
++    byTitle.set(key, list);
++  }
+ 
+   const entries: LibraryWallEntry[] = [];
+-  for (const [tmdbId, titleStates] of byTitle) {
+-    const title = titleStates[0]!.title;
++  for (const titleStates of byTitle.values()) {
++    const title = titleStates[0]!.title;
++    const tmdbId = title.tmdbId;
++    const hasCustomMedia = titleStates.some(st => isCustomMediaProjectionId(st.season.id));
++    const hasNativeMedia = titleStates.some(st => !isCustomMediaProjectionId(st.season.id));
+     let posterPath = title.posterPath ?? null;
+     if (posterPath === null) {
+       // Titles tracked before artwork persistence landed: enrich lazily
+@@ -787,8 +797,10 @@
+       totalAiredEpisodes: aired,
+       totalEpisodes: total,
+       releaseDate: title.releaseDate ?? null,
+-      state: libraryWallState({ obtained, aired, anyActive, unreleased }),
+-      airing: libraryWallAiring({ anyActive, unreleased }),
++      state: libraryWallState({ obtained, aired, anyActive, unreleased }),
++      airing: libraryWallAiring({ anyActive, unreleased }),
++      hasCustomMedia,
++      hasNativeMedia,
+     });
+   }
+   return entries.sort((a, b) => a.title.localeCompare(b.title, "zh-Hans-CN"));

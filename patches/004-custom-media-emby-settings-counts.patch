@@ -1,0 +1,22 @@
+diff --git a/apps/web/app/settings/page.tsx b/apps/web/app/settings/page.tsx
+--- a/apps/web/app/settings/page.tsx
++++ b/apps/web/app/settings/page.tsx
+@@ -12,7 +12,8 @@
+ import { PushNotificationForm } from "../../components/push-notification-form";
+ import { MediaServerRefreshForm } from "../../components/media-server-refresh-form";
+ import { VirtualEmbyPanel } from "../../components/virtual-emby-panel";
+-import { getVirtualEmbyBackfillStatus } from "../../lib/virtual-emby-backfill-runner";
++import { getVirtualEmbyBackfillStatus } from "../../lib/virtual-emby-backfill-runner";
++import { getCustomMediaEmbyRepository } from "../../lib/custom-media-library/service";
+ import { PreferredLanguageForm } from "../../components/preferred-language-form";
+ import { SelectionPreferenceForm } from "../../components/selection-preference-form";
+ import { LlmConfigForm } from "../../components/llm-config-form";
+@@ -943,7 +944,7 @@
+   const [enabled, account, summaryState, initialBackfillStatus] = await Promise.all([
+     isVirtualEmbyEnabled(repository),
+     repository.getAccountById(accountId),
+-    loadVirtualEmbySettingsSummary(repository, accountId, { allowProxyStreams: !isRemote })
++    loadVirtualEmbySettingsSummary(getCustomMediaEmbyRepository(repository), accountId, { allowProxyStreams: !isRemote })
+       .then((value) => ({ value, error: false }))
+       .catch(() => ({
+         value: { movies: 0, series: 0, episodes: 0, unindexedSeasons: 0 },

@@ -4,8 +4,11 @@ import { randomUUID } from "node:crypto";
 import {
   CustomMediaSnapshotStore, discoverCustomLibraryRoots, scanCustomLibrary, resolveCustomLibrarySnapshot,
   createTmdbMetadataProvider, createTmdbSearchProvider, prepareMovieTarget, prepareSeriesTarget,
-  type CustomMediaReader, type CustomLibrarySnapshot, type CustomMetadataReader,
+  projectCustomMedia, emptyCustomMediaProjection, withCustomMediaCatalog, parseEmbyItemId,
+  type CustomMediaReader, type CustomLibrarySnapshot, type CustomMetadataReader, type CustomMediaProjection,
+  type TrackedSeasonState, type WorkflowRepository,
 } from "@media-track/workflow";
+import { isDemoMode } from "../demo-mode";
 import {
   createScanExecutorForStorage, getAccountScopedSettings, getWorkflowRepository, getTmdbAccesses,
   postgresConnectionString, isUpdateInProgress,
@@ -133,4 +136,36 @@ export async function startCustomMediaScan(accountId:string,storageId:string):Pr
     } finally {clearInterval(heartbeat);await unlock().catch(()=>undefined);}
   })();
   return {ok:true,message:"已开始只读扫描。"};
+}
+
+/** DB-only reads on normal web / playback requests; never scan cloud storage here. */
+export async function getCustomMediaProjection(scope:{accountId:string;connectedStorageId:string|null},nativeStates:readonly TrackedSeasonState[]):Promise<CustomMediaProjection> {
+  if(isDemoMode()||!process.env.MEDIA_TRACK_POSTGRES_URL||!scope.accountId||scope.accountId==="acct_unauthenticated")return emptyCustomMediaProjection();
+  try {
+    const s=await ready();
+    const [snapshots,storages]=await Promise.all([s.store.list(scope.accountId),getWorkflowRepository().listConnectedStorages(scope.accountId)]);
+    return projectCustomMedia({snapshots,storages,accountId:scope.accountId,storageId:scope.connectedStorageId,nativeStates});
+  } catch {
+    return emptyCustomMediaProjection();
+  }
+}
+
+/** Only the Emby route may use this adapter. Public artwork matches the existing
+ * upstream image contract, with no access to the user's indexed file paths. */
+export function getCustomMediaEmbyRepository(native:WorkflowRepository,imageItemId?:string):WorkflowRepository {
+  if(isDemoMode()||!process.env.MEDIA_TRACK_POSTGRES_URL)return native;
+  return withCustomMediaCatalog(native,{
+    load:getCustomMediaProjection,
+    markMissing:async row=>{await (await ready()).store.markFileMissing(row.root,row.file.fileId);},
+    ...(imageItemId?{artwork:async()=>{
+      const ref=parseEmbyItemId(imageItemId);
+      if(!ref||ref.kind==="library")return null;
+      const type=ref.kind==="movie"?"movie":ref.mediaType;
+      const title=await (await ready()).store.findArtwork(ref.tmdbId,type);
+      if(!title)return null;
+      return {accountId:"",connectedStorageId:null,title,
+        season:{id:"custom-media:artwork",mediaTitleId:title.id,seasonNumber:1,status:"completed" as const,
+          qualityPreference:"",storageDirectoryId:"",totalEpisodes:1,latestAiredEpisode:1,latestAiredSource:"metadata" as const},episodes:[]};
+    }}:{}),
+  });
 }

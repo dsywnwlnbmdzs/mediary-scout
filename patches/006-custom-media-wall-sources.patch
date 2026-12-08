@@ -1,0 +1,51 @@
+diff --git a/apps/web/components/library-quick-find.tsx b/apps/web/components/library-quick-find.tsx
+--- a/apps/web/components/library-quick-find.tsx
++++ b/apps/web/components/library-quick-find.tsx
+@@ -41,7 +41,8 @@
+   filter?: "all" | "complete" | "tracking" | "partial" | undefined;
+ }): JSX.Element {
+   const router = useRouter();
+-  const [query, setQuery] = useState("");
++  const [query, setQuery] = useState("");
++  const [source, setSource] = useState<"all"|"native"|"custom">("all");
+   const inputRef = useRef<HTMLInputElement | null>(null);
+ 
+   // 清空统一入口：清完把焦点还给搜索框（✕/0 匹配清空按钮随后会 unmount，
+@@ -67,8 +68,9 @@
+       ? inProgressTitles.filter((title) => title.type === mediaType)
+       : inProgressTitles;
+ 
+-  const matchedWall = filterLibraryEntries(scopedWall, query);
+-  const matchedInProgress = filterLibraryEntries(scopedInProgress, query);
++  const sourceWall = scopedWall.filter(entry => source === "all" || (source === "custom" ? entry.hasCustomMedia : entry.hasNativeMedia !== false));
++  const matchedWall = filterLibraryEntries(sourceWall, query);
++  const matchedInProgress = filterLibraryEntries(source === "custom" ? [] : scopedInProgress, query);
+   const totalCount = matchedWall.length + matchedInProgress.length;
+ 
+   // Enter 直达：query 时可达（非「获取中」占位）匹配恰好 1 且总匹配恰好 1 → 海报卡同一链接进详情页。
+@@ -134,8 +136,11 @@
+           ) : null}
+         </div>
+       </div>
+-      {query.trim() !== "" ? (
+-        <p className="panel-note" aria-live="polite" aria-atomic="true">
++      <div style={{ display: "flex", gap: 8, marginBottom: 12 }} aria-label="媒体来源">
++        {(["all","native","custom"] as const).map(value => <button key={value} type="button" className={`filter-pill ${source===value?"is-active":""}`} aria-pressed={source===value} onClick={()=>setSource(value)}>{value==="all"?"全部来源":value==="native"?"巡影获取":"自有媒体"}</button>)}
++      </div>
++      {query.trim() !== "" ? (
++        <p className="panel-note" aria-live="polite" aria-atomic="true">
+           匹配 {totalCount} 部
+         </p>
+       ) : null}
+@@ -329,8 +334,9 @@
+         </span>
+       </span>
+       <span className="wall-copy">
+-        <strong>{entry.title}</strong>
+-        <span>
++        <strong>{entry.title}</strong>
++        {entry.hasCustomMedia ? <span>{entry.hasNativeMedia?"巡影获取 + 自有媒体":"自有媒体"}</span> : null}
++        <span>
+           {/* A movie has no seasons/episodes; reserved ones name the release date.
+               Series show 已获取/已播/共 (e.g. 6/6/9) so 6/6 of a 9-ep season no
+               longer reads as "100% complete". */}

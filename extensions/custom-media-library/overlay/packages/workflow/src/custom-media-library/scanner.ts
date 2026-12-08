@@ -29,6 +29,7 @@ export interface CustomLibrarySnapshot {
   directories: number;
   files: CustomMediaFile[];
   resolutions?: CustomMediaResolution[];
+  missingFileIds?: string[];
 }
 
 const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|mts|mpg|mpeg|wmv|webm|flv|rmvb|vob|iso)$/i;

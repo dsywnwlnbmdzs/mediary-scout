@@ -41,6 +41,33 @@ export class CustomMediaSnapshotStore {
     );
     return result.rows[0]?.snapshot ?? null;
   }
+  /** Mark only an indexed physical file missing. This is never a drive deletion. */
+  async markFileMissing(root: Pick<CustomLibraryRoot,"accountId"|"storageId"|"directoryId">, fileId: string): Promise<void> {
+    await this.ensureSchema();
+    await this.pool.query(
+      "UPDATE custom_media_library_snapshots SET snapshot=jsonb_set(snapshot,'{missingFileIds}'," +
+      "COALESCE(snapshot->'missingFileIds','[]'::jsonb) || to_jsonb($4::text),true) " +
+      "WHERE account_id=$1 AND storage_id=$2 AND directory_id=$3 " +
+      "AND snapshot->'files' @> jsonb_build_array(jsonb_build_object('fileId',$4::text)) " +
+      "AND NOT COALESCE((snapshot->'missingFileIds') ? $4,false)",
+      [root.accountId,root.storageId,root.directoryId,fileId],
+    );
+  }
+  /** Artwork is public in upstream Emby for clients that omit auth. Return only
+   * a public TMDB title's artwork, never a drive credential or file path. */
+  async findArtwork(tmdbId:number, type:"movie"|"tv"|"anime"):Promise<import("../domain.js").MediaTitle|null> {
+    await this.ensureSchema();
+    const result=await this.pool.query<{title:import("../domain.js").MediaTitle}>(
+      "SELECT r.value->'details'->'title' AS title FROM custom_media_library_snapshots s " +
+      "JOIN connected_storages d ON d.id=s.storage_id AND d.account_id=s.account_id AND d.status='active' " +
+      "CROSS JOIN LATERAL jsonb_array_elements(COALESCE(s.snapshot->'resolutions','[]'::jsonb)) r(value) " +
+      "WHERE r.value->>'status'='matched' AND r.value->'details'->'title'->>'tmdbId'=$1 " +
+      "AND r.value->'details'->'title'->>'type'=$2 " +
+      "AND NOT COALESCE((s.snapshot->'missingFileIds') ? (r.value->>'fileId'),false) LIMIT 1",
+      [String(tmdbId),type],
+    );
+    return result.rows[0]?.title??null;
+  }
   async list(accountId: string): Promise<CustomLibrarySnapshot[]> {
     if (!accountId) throw new Error("CUSTOM_MEDIA_ACCOUNT_REQUIRED");
     await this.ensureSchema();

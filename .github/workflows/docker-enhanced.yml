@@ -136,7 +136,7 @@ jobs:
         run: |
           npm ci
           npm run build:workflow
-          npx vitest run packages/workflow/tests/custom-media-library.test.ts
+          npx vitest run packages/workflow/tests/custom-media-library.test.ts packages/workflow/tests/custom-media-library-catalog.test.ts
           if [ "${{ needs.resolve.outputs.ready }}" = true ]; then npm test; fi
       - uses: docker/setup-buildx-action@v3
       - name: Build native image for smoke testing

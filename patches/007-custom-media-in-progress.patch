@@ -1,0 +1,20 @@
+diff --git a/apps/web/app/page.tsx b/apps/web/app/page.tsx
+--- a/apps/web/app/page.tsx
++++ b/apps/web/app/page.tsx
+@@ -454,10 +454,12 @@
+ }
+ 
+ async function LibrarySurface({ mediaType, filter, storageId }: { mediaType: string; filter: string; storageId?: string | undefined }) {
+-  const [rawWall, inProgress] = await Promise.all([getLibraryWall(storageId), getInProgressTitles(storageId)]);
+-  const inProgressIds = new Set(inProgress.map((title) => title.tmdbId));
+-  // A title still being fetched shows as a 获取中 placeholder, not (yet) a card.
+-  const wall = rawWall.filter((entry) => !inProgressIds.has(entry.tmdbId));
++  const [rawWall, rawInProgress] = await Promise.all([getLibraryWall(storageId), getInProgressTitles(storageId)]);
++  const key = (title: {type:string;tmdbId:number}) => `${title.type==="movie"?"movie":"tv"}:${title.tmdbId}`;
++  const customIds = new Set(rawWall.filter(entry=>entry.hasCustomMedia).map(key));
++  const inProgress = rawInProgress.filter(title=>!customIds.has(key(title)));
++  const inProgressIds = new Set(inProgress.map(key));
++  const wall = rawWall.filter((entry) => !inProgressIds.has(key(entry)));
+ 
+   if (wall.length === 0 && inProgress.length === 0) {
+     return (
