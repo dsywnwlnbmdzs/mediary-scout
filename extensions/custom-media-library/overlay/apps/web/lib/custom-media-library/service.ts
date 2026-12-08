@@ -52,7 +52,7 @@ function summarize(s:CustomLibrarySnapshot) {
   const missing=new Set(s.missingFileIds??[]);
   const matched=resolutions.filter(r=>r.status==="matched"&&!missing.has(r.fileId)).length;
   return {name:s.root.name,storageId:s.root.storageId,directoryId:s.root.directoryId,
-    files:s.files.length,matched,pending:Math.max(0,s.files.length-matched-missing.size),scannedAt:s.scannedAt};
+    files:s.files.length,matched,pending:Math.max(0,s.files.length-matched-missing.size),scannedAt:s.scannedAt,emptyAwaitingConfirmation:Boolean(s.emptyObservedAt),resumed:Boolean(s.resumed)};
 }
 export interface CustomMediaDriveView {
   id:string;label:string;provider:string;active:boolean;
@@ -129,6 +129,7 @@ export async function startCustomMediaScan(accountId:string,storageId:string):Pr
           ? {...await prepareMovieTarget({tmdbId,qualityPreference:"4K",metadataProvider:metadata}),seasons:[]}
           : prepareSeriesTarget({tmdbId,qualityPreference:"4K",metadataProvider:metadata}),
       };
+      let awaitingEmpty=0;
       for(const root of roots) {
         abort.signal.throwIfAborted();
         await update("running","扫描 "+root.name,0,0);
@@ -152,8 +153,9 @@ export async function startCustomMediaScan(accountId:string,storageId:string):Pr
           await client.query("COMMIT");
         }catch(error){await client.query("ROLLBACK").catch(()=>undefined);throw error;}
         await checkpoint.clear();
+        if(resolved.emptyObservedAt)awaitingEmpty++;
       }
-      await update("completed","扫描完成",3,3);
+      await update("completed",awaitingEmpty?"扫描完成 · "+awaitingEmpty+" 个分类空清单待复核，已保留旧索引":"扫描完成",3,3);
     } catch(error) {
       // No cloud URLs, credentials or upstream payloads in the client-facing status.
       const message=error instanceof Error?error.message:"";

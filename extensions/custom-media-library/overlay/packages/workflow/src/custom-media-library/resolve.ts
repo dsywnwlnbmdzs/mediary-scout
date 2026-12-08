@@ -105,5 +105,15 @@ export async function resolveCustomLibrarySnapshot(input:{
     return {...snapshot,files:[...snapshot.files,...carried].sort((a,b)=>a.path.localeCompare(b.path)),
       resolutions:result,...(input.prior.missingFileIds?.length?{missingFileIds:[...input.prior.missingFileIds]}:{})};
   }
+  // An otherwise complete but suddenly empty inventory is particularly risky
+  // (provider glitch, stale directory view). Require a separate fresh scan at
+  // least five minutes later before clearing a previously populated category.
+  if(!snapshot.resumed&&sameRoot&&input.prior?.files.length&&snapshot.files.length===0) {
+    const since=input.prior.emptyObservedAt;
+    const confirmed=since&&Date.parse(snapshot.scannedAt)-Date.parse(since)>=5*60*1000;
+    if(!confirmed) {
+      return {...input.prior,scannedAt:snapshot.scannedAt,emptyObservedAt:since??snapshot.scannedAt};
+    }
+  }
   return {...snapshot,resolutions:result};
 }

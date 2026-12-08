@@ -22,6 +22,7 @@ export class CustomMediaCheckpointStore implements CustomDirectoryCheckpointSink
   async open(fingerprint:string):Promise<CustomDirectoryCheckpoint[]> {
     await this.ensureSchema();
     this.fingerprint=fingerprint;
+    await this.db.query("DELETE FROM custom_media_scan_checkpoints WHERE account_id=$1 AND storage_id=$2 AND started_at<now()-interval '6 hours'",[this.root.accountId,this.root.storageId]);
     await this.db.query(
       "DELETE FROM custom_media_scan_checkpoints WHERE account_id=$1 AND storage_id=$2 AND root_id=$3 "+
       "AND (fingerprint<>$4 OR started_at<now()-interval '6 hours')",[...this.keys(),fingerprint],

@@ -24,7 +24,7 @@ export function CustomMediaPanel({drives}:{drives:CustomMediaDriveView[]}) {
       <div className="drive-card-head"><strong>{d.label}</strong></div>
       <p className="panel-note">{d.job?d.job.stage+(d.job.total>0?" "+d.job.done+"/"+d.job.total:""):"尚未扫描"}</p>
       {d.job?.status==="interrupted"?<p className="panel-note">上次任务中断，可以重新扫描；已完成的索引保留。</p>:null}
-      <ul>{d.libraries.map(lib=><li key={lib.directoryId}>{lib.name}：{lib.files} 个视频，{lib.matched} 已匹配，{lib.pending} 待识别</li>)}</ul>
+      <ul>{d.libraries.map(lib=><li key={lib.directoryId}>{lib.name}：{lib.files} 个视频，{lib.matched} 已匹配，{lib.pending} 待识别{lib.emptyAwaitingConfirmation?" · 空清单待复核":lib.resumed?" · 已恢复扫描，下次完整核验":""}</li>)}</ul>
       <button className="primary-button" type="button" disabled={pending || !d.active || d.job?.status==="running"}
         onClick={()=>startTransition(async()=>{try{const result=await startCustomMediaScanAction(d.id);setMessage(result.message);router.refresh();}
           catch{setMessage("扫描请求失败。");}})}>

@@ -162,3 +162,19 @@ describe("resumable directory inventory",()=>{
     await expect(scanCustomLibrary({reader:bad,root,nativeDirectoryIds:[]})).rejects.toThrow("INVALID_FILE_ENTRY");
   });
 });
+
+describe("empty-inventory protection",()=>{
+  it("requires a later fresh scan before hiding a previously populated category",async()=>{
+    const prior=await scanCustomLibrary({reader:reader(),root,nativeDirectoryIds:[],now:()=>new Date("2026-11-29T00:00:00Z")});
+    const metadata={lookup:async()=>{throw Error("unused");},search:async()=>[]};
+    const empty={...prior,files:[],scannedAt:"2026-11-29T01:00:00Z"};
+    const first=await resolveCustomLibrarySnapshot({snapshot:empty,prior,reader:metadata});
+    expect(first.files).toEqual(prior.files);
+    expect(first.emptyObservedAt).toEqual(empty.scannedAt);
+    const tooSoon=await resolveCustomLibrarySnapshot({snapshot:{...empty,scannedAt:"2026-11-29T01:01:00Z"},prior:first,reader:metadata});
+    expect(tooSoon.files).toEqual(prior.files);
+    const confirmed=await resolveCustomLibrarySnapshot({snapshot:{...empty,scannedAt:"2026-11-29T01:06:00Z"},prior:tooSoon,reader:metadata});
+    expect(confirmed.files).toEqual([]);
+    expect(confirmed.emptyObservedAt).toBeUndefined();
+  });
+});

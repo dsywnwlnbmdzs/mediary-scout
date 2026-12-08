@@ -33,6 +33,8 @@ export interface CustomLibrarySnapshot {
   missingFileIds?: string[];
   /** A resumed inventory is not proof of absence. Preserve old missing candidates until a fresh scan. */
   resumed?: boolean;
+  /** First verified empty observation; a second fresh observation confirms removal. */
+  emptyObservedAt?: string;
 }
 
 const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|mts|mpg|mpeg|wmv|webm|flv|rmvb|vob|iso)$/i;
@@ -62,15 +64,24 @@ export async function discoverCustomLibraryRoots(input: {
   const rootName = input.rootName ?? "我的媒体库";
   if (!rootName.trim() || rootName.includes("/")) throw new Error("CUSTOM_MEDIA_INVALID_ROOT_NAME");
   const native = new Set(input.nativeDirectoryIds);
-  const parentId = exactChild(await input.reader.listChildDirectories(input.accountRootId), rootName);
+  const children=async(id:string)=>{
+    if(!input.reader.listCustomMediaDirectory)return input.reader.listChildDirectories(id);
+    const listing=await input.reader.listCustomMediaDirectory(id);
+    verifyListing(listing);
+    return listing.directories;
+  };
+  const parentId = exactChild(await children(input.accountRootId), rootName);
   if (native.has(parentId)) throw new Error("CUSTOM_MEDIA_NATIVE_DIRECTORY");
-  const dirs = await input.reader.listChildDirectories(parentId);
+  const dirs = await children(parentId);
   const categories: ReadonlyArray<readonly [MediaType, string]> = [
     ["movie", "电影"], ["tv", "电视剧"], ["anime", "动漫"],
   ];
+  const found=new Set<string>();
   return categories.map(([mediaType, name]) => {
     const directoryId = exactChild(dirs, name);
     if (native.has(directoryId) || directoryId === parentId) throw new Error("CUSTOM_MEDIA_NATIVE_DIRECTORY");
+    if(found.has(directoryId))throw Error("CUSTOM_MEDIA_DUPLICATE_DIRECTORY");
+    found.add(directoryId);
     return { accountId: input.accountId, storageId: input.storageId, directoryId, mediaType, name: rootName + "/" + name };
   });
 }

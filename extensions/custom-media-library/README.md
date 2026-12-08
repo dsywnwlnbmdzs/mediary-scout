@@ -1,8 +1,9 @@
 # Custom media library
 
-Development stage; release gate remains closed until integration tests pass. Extension cloud access is read-only; native acquisition and tracking tables are untouched.
+Independent read-only extension for existing 115 / Quark 我的媒体库/电影、电视剧、动漫. No STRM import or generation; the cloud file inventory is authoritative. Native acquisition folders and workflow tables are unchanged.
 
-- Scans existing 115 / Quark 我的媒体库/电影, 电视剧, 动漫 with strict complete directory pagination. Independent PostgreSQL snapshots, scan jobs and optional per-drive schedules. Metadata work is incremental; each scan re-enumerates the directory inventory.
-- Verifies TMDB candidates and episodes, retains every physical version. Review list supports search, pagination and manual TMDB/season/episode correction; corrections persist on later scans of the same file ID.
-- Native library wall, source filters, dedicated custom title detail, original Virtual Emby playback and multiple versions, 115 302, Quark LAN proxy, subtitle lookup and playback progress. Missing files change only the independent snapshot.
-- Remaining validation: actual bound drive behavior, NFO enrichment, large-library checkpointing, client compatibility and upgrade regression tests. PATCH_STATUS=development prevents publishing until release-ready.
+- Complete paginated listings, conservative duplicate/count validation, separate per-drive scan jobs and optional schedules, persisted per-directory checkpoints (six-hour window). Resume refreshes the category root; resumed results cannot remove prior unseen files. Empty formerly populated categories need confirmation in a fresh scan at least five minutes later.
+- Quark prefers 200-entry pages, restarting with 50 when capped. 115 uses the existing cookie client and pacing rather than assuming the open-platform recursive endpoint works with cookies.
+- Existing matched metadata is reused, and manual TMDB / episode corrections persist for stable file IDs. Native library wall, custom detail and virtual Emby support all distinct physical versions; 115 302 and Quark LAN proxy remain upstream behavior.
+
+Each scheduled scan still enumerates directory inventory to detect changes; this is incremental metadata matching and resumable traversal, not a provider change-event feed. There is no cloud-side write operation. Actual account API behavior and client playback must be verified in deployment. Build publication is gated by PATCH_STATUS and CI.
