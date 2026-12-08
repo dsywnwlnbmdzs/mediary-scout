@@ -66,8 +66,16 @@ jobs:
           fi
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "verify=true" >> "$GITHUB_OUTPUT"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
           echo "image=$(docker inspect --format '{{.Id}}' "$image:$tag")" >> "$GITHUB_OUTPUT"
           echo "Testing $image:$tag ($revision)"
+      - name: Check out the smoke harness matching the actual image
+        if: steps.image.outputs.verify == 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ steps.image.outputs.revision }}
+          path: preview-source
+          persist-credentials: false
       - name: Start isolated containers and verify live catalog
         if: steps.image.outputs.verify == 'true'
         env:
@@ -106,4 +114,4 @@ jobs:
           [[ "$ready" == true ]]
           curl -fsS --max-time 60 http://127.0.0.1:33000/settings -o /tmp/smoke-settings.html
           grep -Fq '自有媒体库' /tmp/smoke-settings.html
-          bash scripts/smoke-custom-media.sh
+          bash preview-source/scripts/smoke-custom-media.sh
