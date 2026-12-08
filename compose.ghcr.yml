@@ -1,0 +1,7 @@
+# Use with docker-compose.yml from the matching upstream release tag.
+# Requires Docker Compose >= 2.24.4. Start web and its dependencies only.
+services:
+  web:
+    image: ${MEDIARY_IMAGE:-ghcr.io/dsywnwlnbmdzs/mediary-scout}:${MEDIARY_IMAGE_TAG:-v2026.11.29}
+    build: !reset null
+    pull_policy: missing
