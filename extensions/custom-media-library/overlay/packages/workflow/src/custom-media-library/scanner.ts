@@ -19,8 +19,10 @@ export interface CustomMediaFile {
   sizeBytes: number;
   titleHint: string;
   titleAlternatives?: string[];
+  /** Independently recognizable bilingual labels, not release aliases. */
+  bilingualNames?: [string,string];
   ambiguousId?: boolean;
-  /** Explicit nested independent TV identity with an episode number but no reliable season in that identity. */
+  /** An explicitly numbered episode without a reliable season; resolve only against a sole regular season. */
   seasonFromMetadata?: boolean;
   yearHint: number | null;
   tmdbIdHint: number | null;
@@ -105,6 +107,32 @@ function isGrouping(name:string):boolean {
 function cleanTitle(value:string):string {
   return value.replace(/[._]+/g," ").replace(/\s+/g," ").replace(/^[\s._-]+|[\s._-]+$/g,"").trim();
 }
+function splitBilingualTitle(title:string):[string,string]|undefined {
+  // The first part may contain a Latin prefix (X战警), digits, punctuation,
+  // or parenthesized part markers. A boundary is valid only if one side
+  // has Han characters and the other side is a Latin title.
+  const han=/\p{Script=Han}/u;
+  const latin=/^[A-Za-z0-9][A-Za-z0-9\s\p{P}&+]*$/u;
+  for(const boundary of title.matchAll(/[\s:]+/g)){
+    const i=boundary.index;
+    const left=cleanTitle(title.slice(0,i)),right=cleanTitle(title.slice(i+boundary[0].length));
+    if(han.test(left)&&!han.test(right)&&/[A-Za-z]/.test(right)&&latin.test(right))return [left,right];
+    if(han.test(right)&&!han.test(left)&&/[A-Za-z]/.test(left)&&latin.test(left))return [right,left];
+  }
+  return undefined;
+}
+function collectionAliases(value:string):string[]{
+  const out:string[]=[];
+  // Strip a directory ordering prefix only within an explicitly named
+  // collection. Never treat a four-digit title as an ordering prefix.
+  const unnumbered=value.replace(/^\d{1,2}[ ._-]+(?=[A-Za-z\p{Script=Han}])/u,"");
+  if(unnumbered!==value)out.push(unnumbered);
+  // A locally added sequel ordinal between Han title and subtitle is not
+  // necessarily part of TMDB's title. Keep the original too; year is required.
+  const sequel=value.replace(/(\p{Script=Han})\s*\d{1,2}(?=\s*[:：])/gu,"$1");
+  if(sequel!==value)out.push(sequel);
+  return out;
+}
 function titleHints(source:string) {
   const ids=tmdbIds(source);
   const text=source.normalize("NFKC").replace(VIDEO,"").replace(TMDB_TAG,"").trim();
@@ -119,16 +147,18 @@ function titleHints(source:string) {
   let title=year?text.slice(0,year.index):text;
   title=title.split(/(?:[ ._\-]+)(?:S\d{1,2}E\d{1,4}|(?:2160|1080|720)p|4k|8k|remux|bluray|blu-ray|web[- .]?dl|uhd)(?=[ ._\-]|$)/i)[0]??title;
   title=cleanTitle(title.replace(/\s*[\[\{][^\]\}]*[\]\}]\s*$/g,""));
-  // Split bilingual labels, not arbitrary substrings. Both alternatives must
-  // still match a real TMDB title/alias and any explicit year.
-  const bilingual=title.match(/^([\p{Script=Han}\p{P}\s]*\p{Script=Han})\s+([A-Za-z][A-Za-z0-9\s\p{P}]+)$/u) ??
-    title.match(/^([A-Za-z][A-Za-z0-9\s\p{P}]+?)\s+([\p{Script=Han}\p{P}\s]*\p{Script=Han})$/u);
-  const alternatives=bilingual?[...new Set([cleanTitle(bilingual[1]!),cleanTitle(bilingual[2]!)])].filter(Boolean):[];
+  // Release annotations can appear inside a bilingual title, not just after
+  // the year. Remove bracketed technical annotations without dropping sequel
+  // numbers or parenthesized title parts such as (上)/(下).
+  title=cleanTitle(title.replace(/\[[^\]]*\]/g," ").replace(/[\[\]]/g," "));
+  const bilingual=splitBilingualTitle(title);
+  const alternatives=bilingual?[...new Set(bilingual)]:[];
   return {
     titleHint:title||cleanTitle(text),
     yearHint:year?Number(year[1]):null,
     tmdbIdHint:ids.length===1?ids[0]!:null,
     ...(alternatives.length?{titleAlternatives:alternatives}:{}),
+    ...(bilingual?{bilingualNames:bilingual}:{}),
     ...(ids.length>1?{ambiguousId:true}:{}),
   };
 }
@@ -168,6 +198,22 @@ export function parseCustomMediaFile(input: {
     }else if(fileHints.tmdbIdHint!==null){
       hints={...fileHints};
     }
+    if(hints.tmdbIdHint===null&&!hints.ambiguousId){
+      const alternatives=new Set(hints.titleAlternatives??[]);
+      const inCollection=dirs.some(d=>COLLECTION.test(d));
+      if(inCollection&&hints.yearHint!==null){
+        for(const title of [hints.titleHint,...alternatives])for(const alias of collectionAliases(title))alternatives.add(alias);
+      }
+      // A release filename may carry a clearer original title than its
+      // parent. Use it only with corroborating release year or exact name.
+      if(identityIndex>=0&&hints.yearHint!==null&&fileHints.yearHint===hints.yearHint){
+        for(const title of [fileHints.titleHint,...fileHints.titleAlternatives??[]]){
+          if(title&&title!==hints.titleHint&&!GENERIC_DIR.test(title))alternatives.add(title);
+          if(inCollection)for(const alias of collectionAliases(title))alternatives.add(alias);
+        }
+      }
+      if(alternatives.size)hints={...hints,titleAlternatives:[...alternatives].slice(0,12)};
+    }
     seasonNumber=1;episodeNumber=1;
   }else{
     // A nested explicit, different TMDB ID denotes a distinct series, not
@@ -194,9 +240,9 @@ export function parseCustomMediaFile(input: {
       }else{
         const ep=/(?:^|[ ._-])E(?:P)?(\d{1,4})(?!\d)/i.exec(name)??/第\s*(\d{1,4})\s*集/.exec(name)??/^(\d{1,4})(?:\.[^.]+)$/.exec(name);
         if(ep&&seasonFolder!==null){seasonNumber=seasonFolder;episodeNumber=Number(ep[1]);}
-        else if(ep&&nestedIndependent){
-          // S0 on the enclosing independent-title folder is a library-local
-          // label. Only resolve a season later if TMDB supplies exactly one.
+        else if(ep&&(nestedIndependent||(identityIndex>=0&&(hints.tmdbIdHint!==null||hints.yearHint!==null)&&!/^\d{1,4}\.[^.]+$/.test(name)))){
+          // A continuous EP number is usable without an explicit season only
+          // if the identified show has exactly one regular TMDB season.
           episodeNumber=Number(ep[1]);seasonFromMetadata=true;
         }
       }

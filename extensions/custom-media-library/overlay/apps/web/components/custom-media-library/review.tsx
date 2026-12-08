@@ -78,7 +78,7 @@ export function CustomMediaReview({storageId}:{storageId:string}) {
         }}>
           <label>TMDB ID <input type="number" min={1} step={1} required value={tmdbId} onChange={e=>setTmdbId(e.target.value)} style={{width:110}}/></label>
           {selected.mediaType!=="movie"?<>
-            <label>季 <input type="number" min={1} step={1} required value={season} onChange={e=>setSeason(e.target.value)} style={{width:65}}/></label>
+            <label>季 <input type="number" min={0} step={1} required value={season} onChange={e=>setSeason(e.target.value)} style={{width:65}}/></label>
             <label>集 <input type="number" min={1} step={1} required value={episode} onChange={e=>setEpisode(e.target.value)} style={{width:65}}/></label>
           </>:null}
           <button type="submit" className="primary-button" disabled={pending}>确认匹配</button>

@@ -204,7 +204,8 @@ describe("real-world organized media filenames",()=>{
     const a={tmdbId:1,mediaType:"movie" as const,title:"但丁密码",originalTitle:"Inferno",year:2016};
     expect(matchCustomMediaFile(file,"movie",[a])).toMatchObject({status:"matched",tmdbId:1});
     expect(matchCustomMediaFile(file,"movie",[{...a,year:2000}])).toMatchObject({status:"pending",reason:"no_match"});
-    expect(matchCustomMediaFile(file,"movie",[a,{...a,tmdbId:2,title:"Inferno",originalTitle:"Other"}])).toMatchObject({status:"pending",reason:"ambiguous"});
+    expect(matchCustomMediaFile(file,"movie",[a,{...a,tmdbId:2,title:"Inferno",originalTitle:"Other"}])).toMatchObject({status:"matched",tmdbId:1});
+    expect(matchCustomMediaFile(file,"movie",[{...a,originalTitle:"Other"},{...a,tmdbId:2,title:"Inferno",originalTitle:"Other"}])).toMatchObject({status:"pending",reason:"ambiguous"});
   });
   it("supports a unique year-qualified subtitle abbreviation without loose prefix matching",()=>{
     const file=parse("movie",["侏罗纪公园（系列）"],"侏罗纪世界2 (2018).iso");
@@ -241,5 +242,55 @@ describe("retry pending metadata without scanning cloud",()=>{
     expect(pending.files).toHaveLength(1);
     expect(pending.files[0]).toMatchObject({fileId:"pending",titleHint:"侏罗纪世界",yearHint:2015});
     expect(snapshot.files[0]!.titleHint).toBe("侏罗纪公园（系列）");
+  });
+});
+
+describe("second-pass real library naming",()=>{
+  const parse=(mediaType:"movie"|"anime"|"tv",dirs:string[],name:string)=>parseCustomMediaFile({mediaType,relativeDirectory:dirs,directoryId:"d",file:mk(name,"f")})!;
+  it("uses collection ordering aliases without deleting legitimate numeric titles",()=>{
+    const fast=parse("movie",["速度与激情（系列）","1 The Fast And The Furious (2001)"],"The Fast And The Furious 2001 ULTRAHD Blu-Ray.iso");
+    expect(fast.titleAlternatives).toContain("The Fast And The Furious");
+    expect(matchCustomMediaFile(fast,"movie",[{tmdbId:1,mediaType:"movie",title:"速度与激情",originalTitle:"The Fast and the Furious",year:2001}])).toMatchObject({status:"matched",tmdbId:1});
+    expect(parse("movie",[],"12 Angry Men (1957).mkv").titleHint).toBe("12 Angry Men");
+  });
+  it("splits numbered Han/Latin titles and strips embedded release annotations",()=>{
+    const tf=parse("movie",["变形金刚（系列）"],"变形金刚2：卷土重来 Transformers - Revenge of the Fallen (2009).iso");
+    expect(tf.titleAlternatives).toContain("Transformers - Revenge of the Fallen");
+    expect(tf.titleAlternatives).toContain("变形金刚:卷土重来");
+    const hp=parse("movie",["哈利·波特（系列）"],"哈利·波特与密室][国粤台三音轨 BDJ菜单修改] Harry Potter and the Chamber of Secrets 2002 TW UHD BluRay.iso");
+    expect(hp.titleAlternatives).toContain("Harry Potter and the Chamber of Secrets");
+    expect(hp.titleAlternatives).toContain("哈利·波特与密室");
+    expect(parse("movie",["X战警（系列）"],"X战警1：X-Men (2000).iso").titleAlternatives).toContain("X-Men");
+  });
+  it("accepts a year-verified TMDB alternate title from the targeted fallback",async()=>{
+    const file=parse("movie",["灵魂战车（系列）"],"灵魂战车 (2007).iso");
+    const snapshot={root,scannedAt:"2026-11-29T00:00:00Z",directories:1,files:[file]};
+    const title={id:"tmdb_movie_42",tmdbId:42,type:"movie" as const,title:"恶灵骑士",originalTitle:"Ghost Rider",year:2007,aliases:[]};
+    const fallback=vi.fn(async()=>[{tmdbId:42,mediaType:"movie" as const,title:"恶灵骑士",originalTitle:"Ghost Rider",year:2007,aliases:["灵魂战车"]}]);
+    const result=await resolveCustomLibrarySnapshot({snapshot,reader:{search:async()=>[],lookup:async()=>({title,seasons:[]}),searchMovieFallback:fallback}});
+    expect(result.resolutions?.[0]).toMatchObject({status:"matched",details:{title}});
+    expect(fallback).toHaveBeenCalledTimes(1);
+  });
+  it("resolves explicit continuous episodes only against a sole regular season",async()=>{
+    const file=parse("anime",["凡人修仙传 (2020)"],"FR.EP001.4K.HEVC-GM.mp4");
+    expect(file).toMatchObject({seasonNumber:null,episodeNumber:1,seasonFromMetadata:true});
+    const snapshot={root:{...root,mediaType:"anime" as const},scannedAt:"2026-11-29T00:00:00Z",directories:1,files:[file]};
+    const title={id:"tmdb_tv_42",tmdbId:42,type:"anime" as const,title:"凡人修仙传",originalTitle:"凡人修仙传",year:2020,aliases:[]};
+    const search=async()=>[{tmdbId:42,mediaType:"tv" as const,title:title.title,year:2020}];
+    const result=await resolveCustomLibrarySnapshot({snapshot,reader:{search,lookup:async()=>({title,seasons:[{seasonNumber:0,totalEpisodes:4,latestAiredEpisode:4},{seasonNumber:1,totalEpisodes:211,latestAiredEpisode:203}]})}});
+    expect(result.resolutions?.[0]).toMatchObject({status:"matched",seasonNumber:1,episodeNumber:1});
+    const outside=await resolveCustomLibrarySnapshot({snapshot:{...snapshot,files:[{...file,episodeNumber:999}]},reader:{search,lookup:async()=>({title,seasons:[{seasonNumber:1,totalEpisodes:211,latestAiredEpisode:203}]})}});
+    expect(outside.resolutions?.[0]).toMatchObject({status:"pending",reason:"episode_not_in_metadata"});
+    const gala=parse("tv",["春晚","2026"],"纯享：AI机器人联合武术学校上演《武BOT》 臻彩MAX+ 4K.mkv");
+    expect(gala).toMatchObject({seasonNumber:null,episodeNumber:null});
+  });
+  it("requests verified season zero without modifying native acquisition metadata",async()=>{
+    const file=parse("anime",["紫川 (2021)","隐藏互动剧"],"紫川.S00E01.2160p.WEB-DL.mkv");
+    const snapshot={root:{...root,mediaType:"anime" as const},scannedAt:"2026-11-29T00:00:00Z",directories:1,files:[file]};
+    const title={id:"tmdb_tv_42",tmdbId:42,type:"anime" as const,title:"紫川",originalTitle:"紫川",year:2021,aliases:[]};
+    const lookup=vi.fn(async()=>({title,seasons:[{seasonNumber:0,totalEpisodes:9,latestAiredEpisode:9}]}));
+    const result=await resolveCustomLibrarySnapshot({snapshot,reader:{search:async()=>[{tmdbId:42,mediaType:"tv",title:"紫川",year:2021}],lookup}});
+    expect(lookup).toHaveBeenCalledWith("tv",42,true);
+    expect(result.resolutions?.[0]).toMatchObject({status:"matched"});
   });
 });

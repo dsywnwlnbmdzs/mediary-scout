@@ -42,7 +42,18 @@ export function matchCustomMediaFile(file: CustomMediaFile, type: MediaType, can
   if(exact.length)return result(exact.map(c=>c.tmdbId),type);
   const alternatives=new Set((file.titleAlternatives??[]).map(normalized).filter(Boolean));
   const bilingual=valid.filter(c=>names(c).some(n=>alternatives.has(normalized(n))));
-  if(bilingual.length)return result(bilingual.map(c=>c.tmdbId),type);
+  if(bilingual.length){
+    // Prefer the candidate corroborated by both explicitly bilingual labels,
+    // not popularity. Conflicting one-sided hits remain ambiguous.
+    if(file.bilingualNames&&file.yearHint!==null){
+      const pair=file.bilingualNames.map(normalized);
+      const strong=bilingual.filter(c=>pair.every(key=>names(c).some(n=>normalized(n)===key)));
+      if(strong.length===1)return result(strong.map(c=>c.tmdbId),type);
+      // Duplicate TMDB results from translated searches can have complementary
+      // titles; consolidate them in the resolver before invoking this matcher.
+    }
+    return result(bilingual.map(c=>c.tmdbId),type);
+  }
   if(file.yearHint!==null){
     // e.g. "侏罗纪世界2" vs "侏罗纪世界2：失落王国". The delimiter
     // and exact year are required; a plain title prefix is not enough.

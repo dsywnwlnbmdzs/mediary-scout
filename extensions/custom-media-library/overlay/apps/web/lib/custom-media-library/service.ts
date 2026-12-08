@@ -3,12 +3,13 @@ import pg from "pg";
 import { randomUUID } from "node:crypto";
 import {
   CustomMediaSnapshotStore, CustomMediaCheckpointStore, discoverCustomLibraryRoots, scanCustomLibrary, resolveCustomLibrarySnapshot, pendingCustomMediaSnapshot,
-  createTmdbMetadataProvider, createTmdbSearchProvider, prepareMovieTarget, prepareSeriesTarget,
+  createTmdbMetadataProvider, createTmdbSearchProvider, prepareMovieTarget,
   projectCustomMedia, emptyCustomMediaProjection, withCustomMediaCatalog, parseEmbyItemId,
   type CustomMediaReader, type CustomLibrarySnapshot, type CustomMetadataReader, type CustomMediaProjection,
   type TrackedSeasonState, type WorkflowRepository, type MediaType, type CustomMediaResolution,
 } from "@media-track/workflow";
 import { isDemoMode } from "../demo-mode";
+import { createCustomMovieFallback, prepareCustomSeriesTarget } from "./metadata";
 import { whileInFlight } from "../update-hold";
 import {
   createScanExecutorForStorage, getAccountScopedSettings, getWorkflowRepository, getTmdbAccesses,
@@ -122,9 +123,10 @@ export async function startCustomMediaScan(accountId:string,storageId:string,mod
       const search=createTmdbSearchProvider(accesses,{tvDetailsLimit:0});
       const metadataReader:CustomMetadataReader={
         search:query=>search.searchMedia({query}),
-        lookup:async(kind,tmdbId)=>kind==="movie"
+        searchMovieFallback:createCustomMovieFallback(accesses),
+        lookup:async(kind,tmdbId,includeSpecials)=>kind==="movie"
           ? {...await prepareMovieTarget({tmdbId,qualityPreference:"4K",metadataProvider:metadata}),seasons:[]}
-          : prepareSeriesTarget({tmdbId,qualityPreference:"4K",metadataProvider:metadata}),
+          : prepareCustomSeriesTarget(tmdbId,metadata,includeSpecials),
       };
       if(mode==="rematch"){
         const snapshots=(await s.store.list(accountId)).filter(snap=>snap.root.storageId===storageId);
@@ -321,10 +323,10 @@ export async function manuallyMatchCustomMedia(accountId:string,input:CustomManu
       const metadata=createTmdbMetadataProvider(await getTmdbAccesses(getAccountScopedSettings(accountId)));
       const movie=snapshot.root.mediaType==="movie";
       const details=movie?{...await prepareMovieTarget({tmdbId:input.tmdbId,qualityPreference:"4K",metadataProvider:metadata}),seasons:[]}:
-        await prepareSeriesTarget({tmdbId:input.tmdbId,qualityPreference:"4K",metadataProvider:metadata});
+        await prepareCustomSeriesTarget(input.tmdbId,metadata,input.seasonNumber===0);
       if(details.title.tmdbId!==input.tmdbId||(details.title.type==="movie")!==movie)return {ok:false,message:"TMDB 影视类型或 ID 不匹配。"};
       const season=movie?1:input.seasonNumber,episode=movie?1:input.episodeNumber;
-      if(season===null||episode===null||!Number.isSafeInteger(season)||!Number.isSafeInteger(episode)||season<1||episode<1||
+      if(season===null||episode===null||!Number.isSafeInteger(season)||!Number.isSafeInteger(episode)||season<0||episode<1||
         (!movie&&!details.seasons.some(s=>s.seasonNumber===season&&episode<=s.totalEpisodes)))return {ok:false,message:"请选择 TMDB 元数据中存在的季和集。"};
       const current=(await repo.listConnectedStorages(accountId)).find(d=>d.id===drive.id&&d.providerUid===drive.providerUid);
       if(!current)return {ok:false,message:"网盘绑定已改变，请重新扫描。"};
