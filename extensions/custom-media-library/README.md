@@ -11,3 +11,7 @@ Each scheduled scan still enumerates directory inventory to detect changes; this
 ## Retrying metadata
 
 The library settings offer a separate retry of pending files, using only persisted paths and file IDs. This updates unresolved metadata without another cloud traversal, leaves prior matches and missing-file flags intact, and preserves the inventory timestamp. Naming compatibility covers tmdb/tmdbid markers in braces or brackets, collection folders, bilingual names and numeric movie titles. Independent nested TV identifiers require verified season metadata.
+
+### Other videos and version labels
+
+Unresolved files remain in an independent, read-only Other library (web and virtual Emby), preserving drive/category/folder hierarchy and a stable account-scoped physical-file identity. No fabricated TMDB ID, no synthetic native tasks. Matched files leave Other automatically. Local progress is stored separately; transfer of old progress to a later matched TMDB item is not yet implemented. Remote proxy policy is unchanged. Version labels are derived from filenames only, without video probing. Custom artwork, custom descriptions, and per-folder scraper settings are out of scope.

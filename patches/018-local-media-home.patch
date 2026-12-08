@@ -1,0 +1,22 @@
+diff --git a/apps/web/app/page.tsx b/apps/web/app/page.tsx
+--- a/apps/web/app/page.tsx
++++ b/apps/web/app/page.tsx
+@@ -6,7 +6,8 @@
+ import { RequestTrackButton } from "../components/request-track-button";
+ import { AcquireProgressBadge } from "../components/acquire-progress-badge";
+ import { DemoSessionLibrary } from "../components/demo-session-library";
+-import { LibraryQuickFind } from "../components/library-quick-find";
++import { LibraryQuickFind } from "../components/library-quick-find";
++import { OtherLibrary } from "../components/custom-media-library/other-library";
+ import { RememberQuery } from "../components/search-memory";
+ import { SearchForm } from "../components/search-form";
+ import { SeasonRequestMenu } from "../components/season-request-menu";
+@@ -136,7 +137,7 @@
+           <>
+             <DemoSessionLibrary />
+             <Suspense fallback={<LibrarySurfaceSkeleton />}>
+-              <LibrarySurface mediaType={mediaType} filter={filter} storageId={storageId} />
++              {mediaType==="other"?<OtherLibrary storageId={storageId} folder={stringParam(params.folder)} query={stringParam(params.otherq)} page={Math.max(0,Math.floor(Number(stringParam(params.otherpage))||0))}/>:<><OtherLibrary storageId={storageId} compact/><LibrarySurface mediaType={mediaType} filter={filter} storageId={storageId} /></>}
+             </Suspense>
+           </>
+         )}

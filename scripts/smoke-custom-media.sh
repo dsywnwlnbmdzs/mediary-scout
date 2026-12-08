@@ -38,6 +38,11 @@ def snapshot(aid,sid,kind,tmdb,title,versions):
         name=fid+".mkv"
         files.append(dict(fileId=fid,directoryId=rid+"_"+fid,path=title+"/"+name,name=name,sizeBytes=size,titleHint=title,yearHint=2024,tmdbIdHint=tmdb,seasonNumber=1,episodeNumber=ep,quality="2160P"))
         resolutions.append(dict(fileId=fid,status="matched",details=dict(title=media,seasons=seasons)))
+    if (sid,kind) in [("smoke115","movie"),("smokequark","anime")]:
+        fid="local_"+sid
+        name="PreviewLocalClip."+sid+".4K.mkv"
+        files.append(dict(fileId=fid,directoryId=rid+"_local",path="春晚/2026/"+name,name=name,sizeBytes=12345,titleHint="春晚",yearHint=None,tmdbIdHint=None,seasonNumber=None,episodeNumber=None,quality="4K"))
+        resolutions.append(dict(fileId=fid,status="pending",reason="no_match"))
     data=dict(root=root,scannedAt=now,directories=len(files)+1,files=files,resolutions=resolutions)
     stmt("custom_media_library_snapshots",["account_id","storage_id","directory_id","media_type","scanned_at","snapshot"],[aid,sid,rid,kind,now,json.dumps(data,ensure_ascii=False)])
 snapshot(owner,"smoke115","movie",900001,"PreviewSmokeMovie",[("movie115a",11000,1),("movie115b",22000,1)])
@@ -81,4 +86,15 @@ emby_get "$owner_token" 'Items?Ids=mov_900004' | jq -e '.TotalRecordCount==0' >/
 sql -c "UPDATE custom_media_library_snapshots SET snapshot=jsonb_set(snapshot,'{missingFileIds}','[\"movie115a\"]'::jsonb) WHERE account_id='acct_default' AND storage_id='smoke115' AND media_type='movie'" >/dev/null
 emby_get "$owner_token" 'Items?Ids=mov_900001' | jq -e '(.Items[0].MediaSources|map(.Size)|sort)==[22000,33000]' >/dev/null
 [[ "$(sql -tAc 'SELECT (SELECT count(*) FROM tracked_seasons)+(SELECT count(*) FROM workflow_runs)+(SELECT count(*) FROM episode_copies)')" == 0 ]]
+web_get '/?tab=library&type=other&otherq=PreviewLocalClip' "$tmp/other.html"
+grep -Fq 'PreviewLocalClip.smoke115' "$tmp/other.html"
+grep -Fq 'PreviewLocalClip.smokequark' "$tmp/other.html"
+emby_get "$owner_token" 'Items?ParentId=lib_other&Recursive=true&IncludeItemTypes=Video' > "$tmp/other.json"
+jq -e '.TotalRecordCount==2 and all(.Items[];(.Id|startswith("local_")) and .ProviderIds=={} and (.MediaSources|length)==1)' "$tmp/other.json" >/dev/null
+local_id=$(jq -r '.Items[]|select(.Name|contains("smoke115"))|.Id' "$tmp/other.json")
+emby_get "$owner_token" 'Items?ParentId=lib_other&Recursive=true&IncludeItemTypes=Video' -H 'CF-Ray: smoke-remote' | jq -e '.TotalRecordCount==1 and (.Items[0].Name|contains("smoke115"))' >/dev/null
+emby_get "$guest_token" "Items?Ids=$local_id" | jq -e '.TotalRecordCount==0' >/dev/null
+emby_get "$owner_token" 'Sessions/Playing/Progress' -X POST -H 'Content-Type: application/json' --data "{\"ItemId\":\"$local_id\",\"PositionTicks\":120000000,\"RunTimeTicks\":1000000000}" >/dev/null
+emby_get "$owner_token" "Items?Ids=$local_id" | jq -e '.Items[0].UserData.PlaybackPositionTicks==120000000' >/dev/null
+[[ "$(sql -tAc 'SELECT count(*) FROM custom_media_local_progress')" == 1 ]]
 echo 'CUSTOM_MEDIA_END_TO_END_OK'

@@ -4,6 +4,7 @@ import {
   encodeEmbyMediaSourceId, ensureVirtualEmbyToken, handleVirtualEmbyRequest,
   setVirtualEmbyEnabled, projectCustomMedia, withCustomMediaCatalog,
   type CustomLibrarySnapshot, type CustomMediaFile, type MediaTitle,
+  projectLocalMedia,localMediaId,type LocalMediaProgress,
 } from "../src/index.js";
 const account=DEFAULT_ACCOUNT_ID;
 const title:MediaTitle={id:"tmdb_movie_42",tmdbId:42,type:"movie",title:"Example",originalTitle:"Example",year:2024,aliases:[],posterPath:"/example.jpg"};
@@ -37,7 +38,9 @@ async function fixture(){
   const missing=vi.fn(async(row:{file:CustomMediaFile})=>{
     for(const s of snapshots)s.missingFileIds=[...s.missingFileIds??[],row.file.fileId];
   });
+  const progress=new Map<string,LocalMediaProgress>();
   const repository=withCustomMediaCatalog(native,{
+    local:{load:async(accountId)=>projectLocalMedia({accountId,snapshots,storages:await native.listConnectedStorages(accountId),progress}),markMissing:missing,saveProgress:async(_accountId,id,value)=>{progress.set(id,value);}},
     load:async(scope,nativeStates)=>projectCustomMedia({snapshots,storages:await native.listConnectedStorages(scope.accountId),
       accountId:scope.accountId,storageId:scope.connectedStorageId,nativeStates}),
     markMissing:missing,
@@ -89,5 +92,33 @@ describe("Custom media Virtual Emby read adapter",()=>{
     const pb=await handleVirtualEmbyRequest(req("Items/mov_42/PlaybackInfo"),{repository,resolveDownloadLink:resolve});
     if(pb.kind!=="json")throw Error("expected JSON");
     expect((pb.body as {MediaSources:{Id:string}[]}).MediaSources.some(v=>v.Id===encodeEmbyMediaSourceId("s115","f1"))).toBe(false);
+  });
+});
+
+describe("Independent unrecognized media",()=>{
+  it("lists folders and plays pending files without assigning a TMDB ID or writing native rows",async()=>{
+    const {repository,native,req,guest,snapshots}=await fixture();
+    const a={...file("local115","dir1",5000),path:"春晚/2026/节目.4K.mkv",name:"节目.4K.mkv"};
+    const b={...file("localq","dir2",6000),path:"Other/clip.mkv",name:"clip.mkv"};
+    snapshots[0]!.files.push(a);
+    snapshots[1]!.files.push(b);
+    const id=localMediaId(account,"s115",a.fileId),qid=localMediaId(account,"sq",b.fileId);
+    const resolve=vi.fn(async({fileId}:{fileId:string})=>({url:"https://example.com/"+fileId,headers:{},supportsRedirect:true}));
+    const ctx={repository,resolveDownloadLink:resolve};
+    const res=await handleVirtualEmbyRequest(req("Items",undefined,{ParentId:"lib_other",Recursive:"true",IncludeItemTypes:"Video"}),ctx);
+    if(res.kind!=="json")throw Error("expected JSON");
+    const items=(res.body as {Items:{Id:string;ProviderIds:object}[]}).Items;
+    expect(items.map(i=>i.Id).sort()).toEqual([id,qid].sort());
+    expect(items.every(i=>Object.keys(i.ProviderIds).length===0)).toBe(true);
+    const stream=await handleVirtualEmbyRequest(req("Videos/"+id+"/stream"),ctx);
+    expect(stream).toMatchObject({kind:"redirect",status:302,location:"https://example.com/local115"});
+    expect(await handleVirtualEmbyRequest(req("Videos/"+qid+"/stream"),{...ctx,allowProxyStreams:false})).toMatchObject({kind:"json",status:403});
+    expect(await handleVirtualEmbyRequest(req("Items/"+id+"/PlaybackInfo",guest),ctx)).toMatchObject({kind:"json",status:404});
+    const report=await handleVirtualEmbyRequest({...req("Sessions/Playing/Progress"),method:"POST",body:{ItemId:id,PositionTicks:120000000,RunTimeTicks:1000000000}},ctx);
+    expect(report).toMatchObject({kind:"empty",status:204});
+    const detail=await handleVirtualEmbyRequest(req("Items",undefined,{Ids:id}),ctx);
+    if(detail.kind!=="json")throw Error("expected JSON");
+    expect((detail.body as {Items:{UserData:object}[]}).Items[0]?.UserData).toMatchObject({PlaybackPositionTicks:120000000});
+    expect((await native.listTrackedSeasonStates({accountId:account,connectedStorageId:null})).map(s=>s.season.id)).toEqual(["native-season"]);
   });
 });
