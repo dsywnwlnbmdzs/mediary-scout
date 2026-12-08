@@ -1,5 +1,5 @@
 import Link from "next/link";
-import {buildEmbyItemId,createVirtualEmbyPlaybackToken,encodeEmbyMediaSourceId,formatByteSize,isDirectRedirectProvider} from "@media-track/workflow";
+import {customMediaVersionLabel,buildEmbyItemId,createVirtualEmbyPlaybackToken,encodeEmbyMediaSourceId,formatByteSize,isDirectRedirectProvider} from "@media-track/workflow";
 import {DirectPlayButton} from "../direct-play-button";
 import {BackLink} from "../back-link";
 import type {CustomMediaDetail} from "../../lib/custom-media-library/detail";
@@ -39,7 +39,7 @@ export function CustomMediaTitlePanel({detail,auth,allowProxyStreams,standalone,
         const brand=storage.provider==="pan115"?"115":"夸克";
         return <div className="drive-card" key={row.state.season.id} style={{marginTop:8}}>
           <div style={{display:"flex",gap:12,justifyContent:"space-between",alignItems:"center",flexWrap:"wrap"}}>
-            <div style={{minWidth:0,overflowWrap:"anywhere"}}><strong>{brand} · {file.quality??"原始版本"}</strong>
+            <div style={{minWidth:0,overflowWrap:"anywhere"}}><strong>{brand} · {customMediaVersionLabel(file.name,file.quality)}</strong>
               <p className="panel-note">{file.name} · {formatByteSize(file.sizeBytes)}</p>
               <p className="panel-note">{direct?"302 直链":eligible?"局域网流式代理":"仅局域网播放"}</p></div>
             {auth&&eligible?<DirectPlayButton embyItemId={itemId}

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {customMediaVersionLabel} from "./version-label.js";
 import { episodeCode, type EpisodeCopy, type MediaTitle, type MediaType } from "../domain.js";
 import type { ConnectedStorage } from "../account-credentials.js";
 import type { TrackedSeasonState, WorkflowRepository } from "../repository.js";
@@ -81,7 +82,7 @@ export function projectCustomMedia(input:{
         episodes:[{trackedSeasonId:id,episodeCode:code,airDate:null,title:code,airStatus:"aired",
           obtained:true,metadataStatus:"confirmed",verifiedFileIds:[file.fileId]}],
       };
-      const label=[file.quality,"自有媒体",file.name.slice(0,140)].filter(Boolean).join(" · ");
+      const label=[customMediaVersionLabel(file.name,file.quality),"自有媒体",file.name.slice(0,140)].filter(Boolean).join(" · ");
       const copy:EpisodeCopy={trackedSeasonId:id,episodeCode:code,storageId:drive.id,
         fileIds:[file.fileId],sizeBytes:file.sizeBytes,quality:label,runId:id,
         recordedAt:snapshot.scannedAt,fileStatus:"present"};

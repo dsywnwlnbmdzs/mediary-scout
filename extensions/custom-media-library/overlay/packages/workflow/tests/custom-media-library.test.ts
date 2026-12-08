@@ -294,3 +294,22 @@ describe("second-pass real library naming",()=>{
     expect(result.resolutions?.[0]).toMatchObject({status:"matched"});
   });
 });
+
+import {customMediaVersionTags} from "../src/custom-media-library/version-label.js";
+describe("filename-declared version labels and common episode notation",()=>{
+  it("retains independently declared edition, source, quality and audio labels",()=>{
+    expect(customMediaVersionTags("Movie.2016.Directors.Cut.IMAX.2160p.UHD.BluRay.HDR10+.HEVC.Atmos.TrueHD.7.1.iso"))
+      .toEqual(["4K","原盘 ISO","导演剪辑版","IMAX","HDR10+","HEVC","Atmos","TrueHD"]);
+    expect(customMediaVersionTags("Movie.Extended.Theatrical.2in1.1080p.BluRay.mkv")).toEqual(["1080P","Blu-ray","加长版","剧场版","双版本"]);
+    expect(customMediaVersionTags("HDRmovie.AV1story.2016.mkv")).toEqual([]);
+  });
+  it("supports common explicit season and episode forms, not resolution or multiple episodes",()=>{
+    const parse=(name:string)=>parseCustomMediaFile({mediaType:"tv",relativeDirectory:["Series (2024)"],directoryId:"d",file:mk(name,"f")});
+    for(const name of ["Series.S01.E02.mkv","Series.1x02.mkv","Series.Season1.Episode2.mkv"]){
+      expect(parse(name)).toMatchObject({seasonNumber:1,episodeNumber:2});
+    }
+    expect(parse("Series.S01.E02-E03.mkv")).toMatchObject({seasonNumber:null,episodeNumber:null});
+    expect(parse("Series.1x02-03.mkv")).toMatchObject({seasonNumber:null,episodeNumber:null});
+    expect(parse("Series.1920x1080.mkv")).toMatchObject({seasonNumber:null,episodeNumber:null});
+  });
+});

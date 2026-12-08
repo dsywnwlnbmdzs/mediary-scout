@@ -231,8 +231,12 @@ export function parseCustomMediaFile(input: {
     const multi=/S\d{1,2}E\d{1,4}(?:[ ._-]*E\d{1,4}(?!\d)|[ ._]*[-~][ ._]*\d{1,4}(?![\dA-Za-z]))/i.test(name)||
       /S\d{1,2}E\d{1,4}.*S\d{1,2}E\d{1,4}/i.test(name)||
       /(?:^|[ ._-])EP?\d{1,4}(?:[ ._-]*EP?\d{1,4}|[-~]\d{1,4}(?![\dA-Za-z]))/i.test(name);
-    if(!multi){
-      const explicit=/S(\d{1,2})E(\d{1,4})(?!\d)/i.exec(name);
+    const compound=/(?:S\d{1,2}[ ._-]*E(?:P)?\d{1,4}|\d{1,2}x\d{1,4})(?:[ ._-]*E(?:P)?\d{1,4}|[ ._]*[-~][ ._]*\d{1,4}(?![\da-z]))/i.test(name)||
+      /(?:S\d{1,2}[ ._-]*E(?:P)?\d{1,4}|\d{1,2}x\d{1,4}).*(?:S\d{1,2}[ ._-]*E(?:P)?\d{1,4}|\d{1,2}x\d{1,4})/i.test(name);
+    if(!multi&&!compound){
+      const explicit=/(?:^|[^a-z0-9])S(\d{1,2})[ ._-]*E(?:P)?(\d{1,4})(?!\d)/i.exec(name)??
+        /(?:^|[^a-z0-9])(\d{1,2})x(\d{1,4})(?![\da-z])/i.exec(name)??
+        /(?:^|[^a-z0-9])Season[ ._-]*(\d{1,2})[ ._-]+Episode[ ._-]*(\d{1,4})(?!\d)/i.exec(name);
       const seasonFolder=dirs.slice(identityIndex+1).map(seasonInFolder).find(n=>n!==null)??null;
       if(explicit){
         seasonNumber=Number(explicit[1]);episodeNumber=Number(explicit[2]);
