@@ -7,3 +7,7 @@ Independent read-only extension for existing 115 / Quark 我的媒体库/电影�
 - Existing matched metadata is reused, and manual TMDB / episode corrections persist for stable file IDs. Native library wall, custom detail and virtual Emby support all distinct physical versions; 115 302 and Quark LAN proxy remain upstream behavior.
 
 Each scheduled scan still enumerates directory inventory to detect changes; this is incremental metadata matching and resumable traversal, not a provider change-event feed. There is no cloud-side write operation. Actual account API behavior and client playback must be verified in deployment. Build publication is gated by PATCH_STATUS and CI.
+
+## Retrying metadata
+
+The library settings offer a separate retry of pending files, using only persisted paths and file IDs. This updates unresolved metadata without another cloud traversal, leaves prior matches and missing-file flags intact, and preserves the inventory timestamp. Naming compatibility covers tmdb/tmdbid markers in braces or brackets, collection folders, bilingual names and numeric movie titles. Independent nested TV identifiers require verified season metadata.
