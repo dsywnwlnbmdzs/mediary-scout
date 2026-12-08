@@ -1,7 +1,7 @@
 diff --git a/packages/workflow/src/index.ts b/packages/workflow/src/index.ts
 --- a/packages/workflow/src/index.ts
 +++ b/packages/workflow/src/index.ts
-@@ -1,3 +1,10 @@
+@@ -1,3 +1,11 @@
 +export * from "./custom-media-library/scanner.js";
 +export * from "./custom-media-library/matcher.js";
 +export * from "./custom-media-library/snapshot-store.js";
@@ -9,6 +9,7 @@ diff --git a/packages/workflow/src/index.ts b/packages/workflow/src/index.ts
 +export * from "./custom-media-library/catalog.js";
 +export * from "./custom-media-library/checkpoint-store.js";
 +export * from "./custom-media-library/version-label.js";
++export * from "./custom-media-library/local-media.js";
  export * from "./domain.js";
  export * from "./agent-model.js";
  export * from "./agent-error.js";

@@ -7,6 +7,7 @@ import {
   projectCustomMedia, emptyCustomMediaProjection, withCustomMediaCatalog, parseEmbyItemId,
   type CustomMediaReader, type CustomLibrarySnapshot, type CustomMetadataReader, type CustomMediaProjection,
   type TrackedSeasonState, type WorkflowRepository, type MediaType, type CustomMediaResolution,
+  projectLocalMedia,type LocalMediaEntry,type LocalMediaProgress,
 } from "@media-track/workflow";
 import { isDemoMode } from "../demo-mode";
 import { createCustomMovieFallback, prepareCustomSeriesTarget } from "./metadata";
@@ -30,6 +31,7 @@ async function ready():Promise<State> {
   const s=state();
   s.ready??=(async()=>{
     await s.store.ensureSchema();
+    await s.pool.query("CREATE TABLE IF NOT EXISTS custom_media_local_progress (account_id text NOT NULL,item_id text NOT NULL,progress jsonb NOT NULL,PRIMARY KEY(account_id,item_id))");
     await s.pool.query("CREATE TABLE IF NOT EXISTS custom_media_scan_jobs ("+
       "account_id text NOT NULL,storage_id text NOT NULL,job_id text NOT NULL,status text NOT NULL,"+
       "stage text NOT NULL,done integer NOT NULL,total integer NOT NULL,updated_at timestamptz NOT NULL,"+
@@ -205,6 +207,8 @@ export function getCustomMediaEmbyRepository(native:WorkflowRepository,imageItem
   if(isDemoMode()||!process.env.MEDIA_TRACK_POSTGRES_URL)return native;
   return withCustomMediaCatalog(native,{
     load:getCustomMediaProjection,
+    local:{load:accountId=>getOtherMedia(accountId),markMissing:async row=>{await (await ready()).store.markFileMissing(row.root,row.file.fileId);},
+      saveProgress:async(accountId,id,progress)=>{await (await ready()).pool.query("INSERT INTO custom_media_local_progress(account_id,item_id,progress) VALUES($1,$2,$3::jsonb) ON CONFLICT(account_id,item_id) DO UPDATE SET progress=EXCLUDED.progress",[accountId,id,JSON.stringify(progress)]);}},
     markMissing:async row=>{await (await ready()).store.markFileMissing(row.root,row.file.fileId);},
     ...(imageItemId?{artwork:async()=>{
       const ref=parseEmbyItemId(imageItemId);
@@ -341,4 +345,12 @@ export async function manuallyMatchCustomMedia(accountId:string,input:CustomManu
       client.release(destroy);
     }
   });
+}
+
+export async function getOtherMedia(accountId:string,storageId?:string|null):Promise<LocalMediaEntry[]>{
+  if(isDemoMode()||!process.env.MEDIA_TRACK_POSTGRES_URL||!accountId||accountId==="acct_unauthenticated")return [];
+  const s=await ready();
+  const [snapshots,storages,progress]=await Promise.all([s.store.list(accountId),getWorkflowRepository().listConnectedStorages(accountId),
+    s.pool.query<{item_id:string;progress:LocalMediaProgress}>("SELECT item_id,progress FROM custom_media_local_progress WHERE account_id=$1",[accountId])]);
+  return projectLocalMedia({accountId,storageId,snapshots,storages,progress:new Map(progress.rows.map(r=>[r.item_id,r.progress]))});
 }

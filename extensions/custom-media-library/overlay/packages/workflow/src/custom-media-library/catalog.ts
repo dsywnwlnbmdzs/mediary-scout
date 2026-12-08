@@ -5,6 +5,7 @@ import type { ConnectedStorage } from "../account-credentials.js";
 import type { TrackedSeasonState, WorkflowRepository } from "../repository.js";
 import { normalizeScope, type ScopeArg } from "../workflow-scope.js";
 import type { CustomLibraryRoot, CustomLibrarySnapshot, CustomMediaFile } from "./scanner.js";
+import {isLocalMediaId,markLocalMediaMissing,registerLocalMediaSource,type LocalMediaSource} from "./local-media.js";
 
 const PREFIX="custom-media:";
 export const isCustomMediaProjectionId=(id:string)=>id.startsWith(PREFIX);
@@ -99,6 +100,7 @@ export interface CustomEmbyCatalogSource {
   load(scope:{accountId:string;connectedStorageId:string|null},nativeStates:readonly TrackedSeasonState[]):Promise<CustomMediaProjection>;
   markMissing(file:CustomProjectedFile):Promise<void>;
   artwork?():Promise<TrackedSeasonState|null>;
+  local?:LocalMediaSource;
 }
 
 /**
@@ -140,6 +142,7 @@ export function withCustomMediaCatalog(native:WorkflowRepository,source:CustomEm
     return [...nativeRows,...customRows];
   };
   const markMissing=async(input:MissingInput):Promise<void>=>{
+    if(isLocalMediaId(input.trackedSeasonId)){await markLocalMediaMissing(proxy,input);return;}
     if(isCustomMediaProjectionId(input.trackedSeasonId)) {
       const row=projected.get(input.trackedSeasonId);
       if(row&&row.storage.id===input.storageId&&row.file.fileId===input.fileId&&row.copy.episodeCode===input.episodeCode) {
@@ -153,6 +156,7 @@ export function withCustomMediaCatalog(native:WorkflowRepository,source:CustomEm
       episodeCode:input.episodeCode,storageId:input.storageId,fileStatus:"missing_on_drive",verifiedAt:input.verifiedAt});
   };
   const setStatus:NonNullable<WorkflowRepository["setEpisodeCopyFileStatus"]>=async(input)=>{
+    if(isLocalMediaId(input.trackedSeasonId))return;
     if(isCustomMediaProjectionId(input.trackedSeasonId)) {
       const row=projected.get(input.trackedSeasonId);
       if(row&&input.fileStatus==="missing_on_drive")await markMissing({...input,fileId:row.file.fileId});
@@ -160,7 +164,7 @@ export function withCustomMediaCatalog(native:WorkflowRepository,source:CustomEm
     }
     await native.setEpisodeCopyFileStatus?.(input);
   };
-  return new Proxy(native,{
+  const proxy:WorkflowRepository=new Proxy(native,{
     get(target,key) {
       if(key==="listTrackedSeasonStates")return readStates;
       if(key==="listEpisodeCopiesForSeasons")return readCopies;
@@ -176,4 +180,6 @@ export function withCustomMediaCatalog(native:WorkflowRepository,source:CustomEm
       return typeof value==="function"?value.bind(target):value;
     },
   });
+  if(source.local)registerLocalMediaSource(proxy,source.local);
+  return proxy;
 }
