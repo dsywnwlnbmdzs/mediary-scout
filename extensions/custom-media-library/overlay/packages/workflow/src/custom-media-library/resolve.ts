@@ -16,7 +16,7 @@ export interface CustomMetadataReader {
 type PendingReason = Extract<CustomMediaMatch,{status:"pending"}>["reason"] |
   "metadata_unavailable" | "episode_not_in_metadata";
 export type CustomMediaResolution =
-  | {fileId:string;status:"matched";details:CustomTitleDetails;source?:"manual";seasonNumber?:number;episodeNumber?:number}
+  | {fileId:string;status:"matched";details:CustomTitleDetails;source?:"manual"|"nfo";seasonNumber?:number;episodeNumber?:number}
   | {fileId:string;status:"pending";reason:PendingReason};
 
 function identityMatches(a:CustomMediaFile,b:CustomMediaFile):boolean {
@@ -25,7 +25,7 @@ function identityMatches(a:CustomMediaFile,b:CustomMediaFile):boolean {
     a.seasonNumber===b.seasonNumber && a.episodeNumber===b.episodeNumber &&
     Boolean(a.seasonFromMetadata)===Boolean(b.seasonFromMetadata) && Boolean(a.ambiguousId)===Boolean(b.ambiguousId) &&
     JSON.stringify(a.titleAlternatives??[])===JSON.stringify(b.titleAlternatives??[]) &&
-    JSON.stringify(a.bilingualNames??[])===JSON.stringify(b.bilingualNames??[]);
+    JSON.stringify(a.bilingualNames??[])===JSON.stringify(b.bilingualNames??[]) && JSON.stringify(a.localNfo??null)===JSON.stringify(b.localNfo??null);
 }
 
 /** Merge only names from the same verified TMDB ID and namespace. */
@@ -75,6 +75,9 @@ export async function resolveCustomLibrarySnapshot(input:{
     const old=oldFiles.get(file.fileId),oldResolution=oldResults.get(file.fileId);
     if(old && oldResolution?.status==="matched" && (oldResolution.source==="manual" || identityMatches(old,file))) {
       result.push(oldResolution);
+    } else if(!file.ambiguousId&&kind==="movie"&&file.localNfo?.kind==="movie"&&file.localNfo.tmdbId&&file.tmdbIdHint===file.localNfo.tmdbId){
+      const nfo=file.localNfo;
+      result.push({fileId:file.fileId,status:"matched",source:"nfo",details:{title:{id:"tmdb_movie_"+nfo.tmdbId,tmdbId:nfo.tmdbId!,type:"movie",title:nfo.title,originalTitle:nfo.originalTitle??nfo.title,year:nfo.year??file.yearHint??0,aliases:[],...(nfo.plot?{overview:nfo.plot}:{})},seasons:[]}});
     } else if(file.ambiguousId) {
       result.push({fileId:file.fileId,status:"pending",reason:"ambiguous"});
     } else if(kind==="tv" && (file.episodeNumber===null || (file.seasonNumber===null&&!file.seasonFromMetadata))) {

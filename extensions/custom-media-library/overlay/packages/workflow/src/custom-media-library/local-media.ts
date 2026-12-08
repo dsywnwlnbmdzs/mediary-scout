@@ -42,7 +42,7 @@ export function projectLocalMedia(input:{
       if(parts.pop()!==file.name||parts.some(n=>!n||n==="."||n===".."))continue;
       const names=[storage.label||(storage.provider==="pan115"?"115 网盘":"夸克网盘"),category[s.root.mediaType],...parts];
       const folders=names.map((name,i)=>({name,id:"localdir_"+hash([input.accountId,storage.id,...(i===0?[]:[s.root.mediaType,...parts.slice(0,i-1)])])}));
-      out.set(id,{id,root:s.root,file,storage,name:file.name.replace(/\.[^.]+$/,""),recordedAt:s.scannedAt,folders,
+      out.set(id,{id,root:s.root,file,storage,name:file.localNfo?.title??file.name.replace(/\.[^.]+$/,""),recordedAt:s.scannedAt,folders,
         progress:input.progress?.get(id)??null});
     }
   }

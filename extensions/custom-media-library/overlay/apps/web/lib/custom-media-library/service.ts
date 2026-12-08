@@ -48,7 +48,20 @@ const supported=(provider:string)=>provider==="pan115" || provider==="quark";
 function readonlyReader(executor:ReturnType<typeof createScanExecutorForStorage>):CustomMediaReader {
   const list=executor.listCustomMediaDirectory?.bind(executor);
   if(!list)throw Error("CUSTOM_MEDIA_COMPLETE_LIST_UNSUPPORTED");
-  return {listChildDirectories:async id=>(await list(id)).directories,listTree:async input=>(await list(input.directoryId)).files,listCustomMediaDirectory:list};
+  return {listChildDirectories:async id=>(await list(id)).directories,listTree:async input=>(await list(input.directoryId)).files,listCustomMediaDirectory:list,
+    ...(executor.getDownloadUrl?{readSmallFile:async(file)=>{
+      if(file.sizeBytes<=0||file.sizeBytes>262144||!/\.nfo$/i.test(file.path))return null;
+      const link=await executor.getDownloadUrl!({fileId:file.providerFileId});
+      const u=new URL(link.url);
+      if(!["https:","http:"].includes(u.protocol)||u.username||u.password)return null;
+      const res=await fetch(u,{headers:link.headers,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(12000)});
+      if(!res.ok||!res.body||Number(res.headers.get("content-length"))>262144){await res.body?.cancel().catch(()=>undefined);return null;}
+      const reader=res.body.getReader(),chunks:Uint8Array[]=[];let n=0;
+      try{for(;;){const part=await reader.read();if(part.done)break;n+=part.value.byteLength;if(n>262144){await reader.cancel();return null;}chunks.push(part.value);}}
+      finally{reader.releaseLock();}
+      return Buffer.concat(chunks).toString("utf8");
+    }}:{})};
+
 }
 function summarize(s:CustomLibrarySnapshot) {
   const resolutions=s.resolutions??[];

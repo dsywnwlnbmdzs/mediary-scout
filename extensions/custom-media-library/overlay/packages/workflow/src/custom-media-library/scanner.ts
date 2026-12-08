@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import type { MediaType, PackageTreeFile } from "../domain.js";
 import type { StorageExecutor } from "../ports.js";
 import type { CustomMediaResolution } from "./resolve.js";
+import {applyLocalNfo,parseLocalNfo,type LocalNfo} from "./nfo.js";
 
-export type CustomMediaReader = Pick<StorageExecutor, "listChildDirectories" | "listTree" | "listCustomMediaDirectory">;
+export type CustomMediaReader = Pick<StorageExecutor, "listChildDirectories" | "listTree" | "listCustomMediaDirectory">&{readSmallFile?(file:PackageTreeFile):Promise<string|null>};
 export interface CustomLibraryRoot {
   accountId: string;
   storageId: string;
@@ -18,6 +19,8 @@ export interface CustomMediaFile {
   name: string;
   sizeBytes: number;
   titleHint: string;
+  localNfo?:LocalNfo;
+  imdbIdHint?:string;
   titleAlternatives?: string[];
   /** Independently recognizable bilingual labels, not release aliases. */
   bilingualNames?: [string,string];
@@ -355,7 +358,7 @@ export async function scanCustomLibrary(input:{
     input.bindingIdentity??"",[...native].sort(),rootHash,
   ])).digest("hex");
   const cache=new Map((await input.checkpoint?.open(fingerprint)??[]).map(row=>[row.directoryId,row]));
-  const stack:Array<{id:string;parents:string[];listing?:CustomDirectoryListing}>=[
+  const stack:Array<{id:string;parents:string[];listing?:CustomDirectoryListing;seriesNfo?:LocalNfo}>=[
     {id:input.root.directoryId,parents:[],listing:rootListing},
   ];
   let lastReport=0;
@@ -371,11 +374,32 @@ export async function scanCustomLibrary(input:{
     const listing=node.listing??(useCached?prior!.listing:await read(node.id));
     verifyListing(listing);
     if(useCached)reused++;
+    let seriesNfo=node.seriesNfo;
+    const nfos=new Map<string,LocalNfo>();
+    const nfoFiles=input.reader.readSmallFile?listing.files.filter(f=>/\.nfo$/i.test(f.path)&&f.sizeBytes>0&&f.sizeBytes<=262144).slice(0,300):[];
+    for(const sidecar of nfoFiles){
+      input.signal?.throwIfAborted();
+      try{
+        const xml=await input.reader.readSmallFile!(sidecar);
+        const parsed=xml?parseLocalNfo(xml):null;
+        if(parsed)nfos.set(sidecar.path.toLowerCase(),parsed);
+      }catch{input.signal?.throwIfAborted();}
+    }
+    const show=nfos.get("tvshow.nfo");
+    if(show?.kind==="tvshow")seriesNfo=show;
+    const videos=listing.files.filter(f=>VIDEO.test(f.path)&&!EXTRA.test([...node.parents,f.path].join("/")));
     for(const file of listing.files) {
       if(seenFiles.has(file.providerFileId))throw Error("CUSTOM_MEDIA_DUPLICATE_FILE");
       seenFiles.add(file.providerFileId);
-      const item=parseCustomMediaFile({mediaType:input.root.mediaType,relativeDirectory:node.parents,directoryId:node.id,file});
+      let item=parseCustomMediaFile({mediaType:input.root.mediaType,relativeDirectory:node.parents,directoryId:node.id,file});
       if(!item)continue;
+      const own=nfos.get(file.path.replace(/\.[^.]+$/,".nfo").toLowerCase())??
+        (input.root.mediaType==="movie"&&videos.length===1?nfos.get("movie.nfo"):undefined);
+      if(input.root.mediaType==="movie"&&own?.kind==="movie")item=applyLocalNfo(item,own);
+      else if(input.root.mediaType!=="movie"){
+        if(own?.kind==="episodedetails")item=applyLocalNfo(item,own,seriesNfo);
+        else if(seriesNfo)item=applyLocalNfo(item,seriesNfo);
+      }
       if(files.size>=limits.maxFiles)throw Error("CUSTOM_MEDIA_SCAN_LIMIT");
       files.set(item.fileId,item);
     }
@@ -383,7 +407,7 @@ export async function scanCustomLibrary(input:{
       checkDir(child.id);
       if(discovered>=limits.maxDirectories)throw Error("CUSTOM_MEDIA_SCAN_LIMIT");
       discovered++;
-      stack.push({id:child.id,parents:[...node.parents,child.name]});
+      stack.push({id:child.id,parents:[...node.parents,child.name],...(seriesNfo?{seriesNfo}:{})});
     }
     // Never cache the category root: it is the membership fence for every resume.
     if(input.checkpoint&&!node.listing&&!useCached) {
