@@ -3,6 +3,7 @@ import {useEffect,useState,useTransition} from "react";
 import {useRouter} from "next/navigation";
 import {startCustomMediaScanAction,setCustomMediaScheduleAction} from "../../app/custom-media-actions";
 import type {CustomMediaDriveView} from "../../lib/custom-media-library/service";
+import {CustomMediaReview} from "./review";
 
 export function CustomMediaPanel({drives}:{drives:CustomMediaDriveView[]}) {
   const router=useRouter();
@@ -37,6 +38,7 @@ export function CustomMediaPanel({drives}:{drives:CustomMediaDriveView[]}) {
         <label>每 <input name="minutes" type="number" min={15} max={1440} defaultValue={d.intervalMinutes} required style={{width:76}}/> 分钟</label>
         <button className="secondary-button" type="submit" disabled={pending}>保存计划</button>
       </form>
+      <CustomMediaReview storageId={d.id}/>
     </div>)}
     {message?<p className="panel-note" role="status">{message}</p>:null}
   </section>;

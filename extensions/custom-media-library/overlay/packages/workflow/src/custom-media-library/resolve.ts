@@ -13,7 +13,7 @@ export interface CustomMetadataReader {
 type PendingReason = Extract<CustomMediaMatch,{status:"pending"}>["reason"] |
   "metadata_unavailable" | "episode_not_in_metadata";
 export type CustomMediaResolution =
-  | {fileId:string;status:"matched";details:CustomTitleDetails}
+  | {fileId:string;status:"matched";details:CustomTitleDetails;source?:"manual";seasonNumber?:number;episodeNumber?:number}
   | {fileId:string;status:"pending";reason:PendingReason};
 
 function identityMatches(a:CustomMediaFile,b:CustomMediaFile):boolean {
@@ -52,7 +52,7 @@ export async function resolveCustomLibrarySnapshot(input:{
   for(const file of snapshot.files) {
     input.signal?.throwIfAborted();
     const old=oldFiles.get(file.fileId),oldResolution=oldResults.get(file.fileId);
-    if(old && oldResolution?.status==="matched" && identityMatches(old,file)) {
+    if(old && oldResolution?.status==="matched" && (oldResolution.source==="manual" || identityMatches(old,file))) {
       result.push(oldResolution);
     } else if(kind==="tv" && (file.seasonNumber===null || file.episodeNumber===null)) {
       result.push({fileId:file.fileId,status:"pending",reason:"unknown_episode"});

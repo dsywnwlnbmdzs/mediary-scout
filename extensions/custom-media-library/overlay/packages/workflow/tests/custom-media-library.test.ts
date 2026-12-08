@@ -95,3 +95,16 @@ describe("metadata resolution", () => {
     expect(result.resolutions?.every(r=>r.status==="pending" && r.reason==="metadata_unavailable")).toBe(true);
   });
 });
+
+describe("manual match survives rescans",()=>{
+  it("preserves the verified manual correction after renaming an existing file",async()=>{
+    const snapshot=await scanCustomLibrary({reader:reader(),root,nativeDirectoryIds:[]});
+    const first=snapshot.files[0]!;
+    const details:CustomTitleDetails={title:{id:"tmdb_movie_99",tmdbId:99,type:"movie",title:"Corrected",originalTitle:"Corrected",year:2024,aliases:[]},seasons:[]};
+    const prior={...snapshot,resolutions:[{fileId:first.fileId,status:"matched" as const,source:"manual" as const,details,seasonNumber:1,episodeNumber:1}]};
+    const changed={...snapshot,files:snapshot.files.map(f=>f.fileId===first.fileId?{...f,path:"Renamed/"+f.name,titleHint:"Renamed"}:f)};
+    const lookup=vi.fn(async()=>{throw Error("metadata down");});
+    const resolved=await resolveCustomLibrarySnapshot({snapshot:changed,prior,reader:{lookup,search:async()=>[]}});
+    expect(resolved.resolutions?.find(r=>r.fileId===first.fileId)).toMatchObject({status:"matched",source:"manual",details});
+  });
+});

@@ -6,7 +6,7 @@ import {
   createTmdbMetadataProvider, createTmdbSearchProvider, prepareMovieTarget, prepareSeriesTarget,
   projectCustomMedia, emptyCustomMediaProjection, withCustomMediaCatalog, parseEmbyItemId,
   type CustomMediaReader, type CustomLibrarySnapshot, type CustomMetadataReader, type CustomMediaProjection,
-  type TrackedSeasonState, type WorkflowRepository,
+  type TrackedSeasonState, type WorkflowRepository, type MediaType, type CustomMediaResolution,
 } from "@media-track/workflow";
 import { isDemoMode } from "../demo-mode";
 import { whileInFlight } from "../update-hold";
@@ -49,9 +49,10 @@ function readonlyReader(executor:ReturnType<typeof createScanExecutorForStorage>
 }
 function summarize(s:CustomLibrarySnapshot) {
   const resolutions=s.resolutions??[];
-  const matched=resolutions.filter(r=>r.status==="matched").length;
+  const missing=new Set(s.missingFileIds??[]);
+  const matched=resolutions.filter(r=>r.status==="matched"&&!missing.has(r.fileId)).length;
   return {name:s.root.name,storageId:s.root.storageId,directoryId:s.root.directoryId,
-    files:s.files.length,matched,pending:s.files.length-matched,scannedAt:s.scannedAt};
+    files:s.files.length,matched,pending:Math.max(0,s.files.length-matched-missing.size),scannedAt:s.scannedAt};
 }
 export interface CustomMediaDriveView {
   id:string;label:string;provider:string;active:boolean;
@@ -222,4 +223,87 @@ export function startCustomMediaScheduler():void {
   schedulerGlobal.__customMediaSchedulerStarted=true;
   const timer=setInterval(()=>void scanDueCustomMedia(),60000);
   timer.unref();
+}
+
+export type CustomReviewFilter="pending"|"matched"|"all";
+export interface CustomReviewRow {
+  directoryId:string;fileId:string;path:string;titleHint:string;mediaType:MediaType;
+  status:"matched"|"pending"|"missing";reason:string|null;tmdbId:number|null;matchedTitle:string|null;
+  seasonNumber:number|null;episodeNumber:number|null;source:"manual"|"auto"|null;
+}
+export interface CustomReviewPage {items:CustomReviewRow[];total:number;page:number;pageSize:number}
+export async function getCustomMediaReview(accountId:string,storageId:string,filter:CustomReviewFilter,page:number,query:string):Promise<CustomReviewPage> {
+  const drive=(await getWorkflowRepository().listConnectedStorages(accountId)).find(d=>d.id===storageId&&supported(d.provider));
+  if(!drive)throw Error("CUSTOM_MEDIA_STORAGE_NOT_FOUND");
+  const snapshots=(await (await ready()).store.list(accountId)).filter(s=>s.root.storageId===storageId);
+  const rows:CustomReviewRow[]=[];
+  for(const snapshot of snapshots) {
+    const missing=new Set(snapshot.missingFileIds??[]);
+    const resolutions=new Map((snapshot.resolutions??[]).map(r=>[r.fileId,r]));
+    for(const file of snapshot.files) {
+      const resolution=resolutions.get(file.fileId);
+      const match=resolution?.status==="matched"?resolution:null;
+      const status=missing.has(file.fileId)?"missing":match?"matched":"pending";
+      const row:CustomReviewRow={directoryId:snapshot.root.directoryId,fileId:file.fileId,path:file.path,titleHint:file.titleHint,
+        mediaType:snapshot.root.mediaType,status,reason:resolution?.status==="pending"?resolution.reason:null,
+        tmdbId:match?.details.title.tmdbId??file.tmdbIdHint,matchedTitle:match?.details.title.title??null,
+        seasonNumber:match?.seasonNumber??file.seasonNumber,episodeNumber:match?.episodeNumber??file.episodeNumber,
+        source:match?.source??(match?"auto":null)};
+      if(filter!=="all"&&filter!==status)continue;
+      const needle=query.toLowerCase().trim();
+      if(needle&&!([row.path,row.titleHint,row.matchedTitle??"",String(row.tmdbId??"")].some(x=>x.toLowerCase().includes(needle))))continue;
+      rows.push(row);
+    }
+  }
+  rows.sort((a,b)=>a.path.localeCompare(b.path));
+  const pageSize=30,safePage=Math.max(0,Math.min(page,Math.max(0,Math.ceil(rows.length/pageSize)-1)));
+  return {items:rows.slice(safePage*pageSize,(safePage+1)*pageSize),total:rows.length,page:safePage,pageSize};
+}
+export interface CustomReviewCandidate {tmdbId:number;title:string;originalTitle:string;year:number}
+export async function searchCustomMediaMatches(accountId:string,type:MediaType,query:string):Promise<CustomReviewCandidate[]> {
+  const accesses=await getTmdbAccesses(getAccountScopedSettings(accountId));
+  const provider=createTmdbSearchProvider(accesses,{maxResults:12,tvDetailsLimit:0});
+  const candidates=await provider.searchMedia({query});
+  return candidates.filter(c=>c.mediaType===(type==="movie"?"movie":"tv")).map(c=>({tmdbId:c.tmdbId,title:c.title,originalTitle:c.originalTitle,year:c.year}));
+}
+export interface CustomManualMatchInput {storageId:string;directoryId:string;fileId:string;tmdbId:number;seasonNumber:number|null;episodeNumber:number|null}
+export async function manuallyMatchCustomMedia(accountId:string,input:CustomManualMatchInput):Promise<{ok:boolean;message:string}> {
+  return whileInFlight(async()=>{
+    if(isUpdateInProgress())return {ok:false,message:"正在更新，请稍后操作。"};
+    const repo=getWorkflowRepository();
+    const drive=(await repo.listConnectedStorages(accountId)).find(d=>d.id===input.storageId&&supported(d.provider));
+    if(!drive)return {ok:false,message:"未找到此网盘。"};
+    const s=await ready();
+    const client=await s.pool.connect();
+    const key=JSON.stringify(["custom-media-scan",accountId,input.storageId]);
+    let held=false;
+    try {
+      const result=await client.query<{locked:boolean}>("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked",[key]);
+      held=result.rows[0]?.locked===true;
+      if(!held)return {ok:false,message:"该网盘正在扫描，扫描结束后再修改。"};
+      const root={accountId,storageId:input.storageId,directoryId:input.directoryId};
+      const snapshot=await s.store.get(root);
+      const file=snapshot?.files.find(f=>f.fileId===input.fileId);
+      if(!snapshot||!file||snapshot.missingFileIds?.includes(input.fileId))return {ok:false,message:"此文件已不在当前索引中，请刷新列表。"};
+      const metadata=createTmdbMetadataProvider(await getTmdbAccesses(getAccountScopedSettings(accountId)));
+      const movie=snapshot.root.mediaType==="movie";
+      const details=movie?{...await prepareMovieTarget({tmdbId:input.tmdbId,qualityPreference:"4K",metadataProvider:metadata}),seasons:[]}:
+        await prepareSeriesTarget({tmdbId:input.tmdbId,qualityPreference:"4K",metadataProvider:metadata});
+      if(details.title.tmdbId!==input.tmdbId||(details.title.type==="movie")!==movie)return {ok:false,message:"TMDB 影视类型或 ID 不匹配。"};
+      const season=movie?1:input.seasonNumber,episode=movie?1:input.episodeNumber;
+      if(season===null||episode===null||!Number.isSafeInteger(season)||!Number.isSafeInteger(episode)||season<1||episode<1||
+        (!movie&&!details.seasons.some(s=>s.seasonNumber===season&&episode<=s.totalEpisodes)))return {ok:false,message:"请选择 TMDB 元数据中存在的季和集。"};
+      const current=(await repo.listConnectedStorages(accountId)).find(d=>d.id===drive.id&&d.providerUid===drive.providerUid);
+      if(!current)return {ok:false,message:"网盘绑定已改变，请重新扫描。"};
+      const resolution:Extract<CustomMediaResolution,{status:"matched"}>={fileId:input.fileId,status:"matched",source:"manual",details,seasonNumber:season,episodeNumber:episode};
+      const saved=await s.store.setManualResolution(root,resolution,client);
+      return saved?{ok:true,message:"已匹配："+details.title.title}:{ok:false,message:"索引已变化，请刷新后重试。"};
+    } catch {
+      return {ok:false,message:"无法验证 TMDB 影视信息或保存匹配，请检查元数据服务。"};
+    }finally{
+      let destroy=false;
+      if(held)try{await client.query("SELECT pg_advisory_unlock(hashtextextended($1,0))",[key]);}catch{destroy=true;}
+      client.release(destroy);
+    }
+  });
 }

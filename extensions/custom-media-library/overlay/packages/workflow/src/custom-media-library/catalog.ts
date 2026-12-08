@@ -53,10 +53,11 @@ export function projectCustomMedia(input:{
     if(!drive)continue;
     const missing=new Set(snapshot.missingFileIds??[]);
     const resolutions=new Map((snapshot.resolutions??[]).map(r=>[r.fileId,r]));
-    for(const file of snapshot.files) {
-      if(missing.has(file.fileId))continue;
-      const match=resolutions.get(file.fileId);
+    for(const original of snapshot.files) {
+      if(missing.has(original.fileId))continue;
+      const match=resolutions.get(original.fileId);
       if(match?.status!=="matched")continue;
+      const file:CustomMediaFile={...original,seasonNumber:match.seasonNumber??original.seasonNumber,episodeNumber:match.episodeNumber??original.episodeNumber};
       const details=match.details;
       const title=nativeTitles.get(customMediaTitleKey(details.title.type,details.title.tmdbId))??details.title;
       if(!Number.isSafeInteger(title.tmdbId)||title.tmdbId<1||!file.fileId||!file.directoryId)continue;

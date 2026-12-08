@@ -41,6 +41,22 @@ export class CustomMediaSnapshotStore {
     );
     return result.rows[0]?.snapshot ?? null;
   }
+  /** Atomically replace one verified resolution, without replacing the rest of
+   * the snapshot. Caller holds the per-drive scan lock and has verified TMDB. */
+  async setManualResolution(root:Pick<CustomLibraryRoot,"accountId"|"storageId"|"directoryId">,resolution:Extract<import("./resolve.js").CustomMediaResolution,{status:"matched"}>,db:Pick<Pool,"query">=this.pool):Promise<boolean> {
+    if(resolution.source!=="manual")throw Error("CUSTOM_MEDIA_MANUAL_SOURCE_REQUIRED");
+    await this.ensureSchema();
+    const result=await db.query(
+      "UPDATE custom_media_library_snapshots s SET snapshot=jsonb_set(s.snapshot,'{resolutions}', "+
+      "COALESCE((SELECT jsonb_agg(r.value) FROM jsonb_array_elements(COALESCE(s.snapshot->'resolutions','[]'::jsonb)) r(value) "+
+      "WHERE r.value->>'fileId'<>$4),'[]'::jsonb) || $5::jsonb,true) "+
+      "WHERE account_id=$1 AND storage_id=$2 AND directory_id=$3 "+
+      "AND s.snapshot->'files' @> jsonb_build_array(jsonb_build_object('fileId',$4::text)) "+
+      "AND NOT COALESCE((s.snapshot->'missingFileIds') ? $4,false)",
+      [root.accountId,root.storageId,root.directoryId,resolution.fileId,JSON.stringify([resolution])],
+    );
+    return result.rowCount===1;
+  }
   /** Mark only an indexed physical file missing. This is never a drive deletion. */
   async markFileMissing(root: Pick<CustomLibraryRoot,"accountId"|"storageId"|"directoryId">, fileId: string): Promise<void> {
     await this.ensureSchema();

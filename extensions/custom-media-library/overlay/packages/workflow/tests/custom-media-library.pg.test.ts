@@ -1,0 +1,37 @@
+import {describe,expect,it} from "vitest";
+import pg from "pg";
+import {randomUUID} from "node:crypto";
+import {CustomMediaSnapshotStore} from "../src/custom-media-library/snapshot-store.js";
+import type {CustomLibrarySnapshot,CustomMediaFile} from "../src/custom-media-library/scanner.js";
+import type {MediaTitle} from "../src/domain.js";
+
+const connectionString=process.env.MEDIA_TRACK_POSTGRES_URL;
+const d=connectionString?describe:describe.skip;
+d("Independent custom-media PostgreSQL persistence",()=>{
+  it("atomically saves snapshots, rejects stale scans, isolates accounts and preserves manual matches while marking missing",async()=>{
+    const pool=new pg.Pool({connectionString});
+    const store=new CustomMediaSnapshotStore(pool);
+    const accountId="custom_test_"+randomUUID(),root={accountId,storageId:"s115",directoryId:"dir",mediaType:"movie" as const,name:"我的媒体库/电影"};
+    const file:CustomMediaFile={fileId:"f1",directoryId:"parent",path:"Example/f1.mkv",name:"f1.mkv",sizeBytes:1000,titleHint:"Example",yearHint:2024,tmdbIdHint:null,seasonNumber:1,episodeNumber:1,quality:null};
+    const title:MediaTitle={id:"tmdb_movie_42",tmdbId:42,type:"movie",title:"Example",originalTitle:"Example",year:2024,aliases:[]};
+    const snap:CustomLibrarySnapshot={root,scannedAt:"2026-11-29T00:00:00Z",directories:1,files:[file],resolutions:[{fileId:"f1",status:"pending",reason:"no_match"}]};
+    try{
+      expect(await store.save(snap)).toBe(true);
+      expect(await store.save({...snap,scannedAt:"2026-11-28T00:00:00Z",files:[]})).toBe(false);
+      expect(await store.list(accountId+"other")).toEqual([]);
+      expect(await store.setManualResolution(root,{fileId:"f1",status:"matched",source:"manual",details:{title,seasons:[]},seasonNumber:1,episodeNumber:1})).toBe(true);
+      expect((await store.get(root))?.resolutions?.[0]).toMatchObject({source:"manual",details:{title}});
+      await store.markFileMissing(root,"unknown");
+      expect((await store.get(root))?.missingFileIds).toBeUndefined();
+      await store.markFileMissing(root,"f1");
+      await store.markFileMissing(root,"f1");
+      expect((await store.get(root))?.missingFileIds).toEqual(["f1"]);
+      expect(await store.setManualResolution(root,{fileId:"f1",status:"matched",source:"manual",details:{title,seasons:[]}})).toBe(false);
+      expect(await store.save({...snap,scannedAt:"2026-11-30T00:00:00Z"})).toBe(true);
+      expect((await store.get(root))?.missingFileIds).toBeUndefined();
+    }finally{
+      await pool.query("DELETE FROM custom_media_library_snapshots WHERE account_id=$1",[accountId]).catch(()=>undefined);
+      await pool.end();
+    }
+  },10000);
+});
