@@ -1,0 +1,65 @@
+diff --git a/apps/web/app/show/[tmdbId]/page.tsx b/apps/web/app/show/[tmdbId]/page.tsx
+--- a/apps/web/app/show/[tmdbId]/page.tsx
++++ b/apps/web/app/show/[tmdbId]/page.tsx
+@@ -14,7 +14,9 @@
+ import { AcquiringPoller } from "../../../components/acquiring-poller";
+ import { AcquisitionLockProvider } from "../../../components/acquisition-lock";
+ import { AppSidebar } from "../../../components/app-sidebar";
+-import { DirectPlayButton } from "../../../components/direct-play-button";
++import { DirectPlayButton } from "../../../components/direct-play-button";
++import { CustomMediaTitlePanel } from "../../../components/custom-media-library/title-panel";
++import { getCustomMediaDetail } from "../../../lib/custom-media-library/detail";
+ import { GitHubNameplate } from "../../../components/github-nameplate";
+ import { BackLink } from "../../../components/back-link";
+ import { MovieSynopsis } from "../../../components/movie-synopsis";
+@@ -136,15 +138,17 @@
+   const { tmdbId: tmdbIdParam } = await params;
+   const tmdbId = Number(tmdbIdParam);
+   const allowProxyStreams = !isRemoteRequest(await headers());
+-  const view = Number.isInteger(tmdbId)
+-    ? await getDetailView(tmdbId, workspace.connectedStorageId ?? undefined, typeHint, {
+-        allowProxyStreams,
+-      })
+-    : null;
++  const customDetail = Number.isInteger(tmdbId) ? await getCustomMediaDetail(tmdbId, workspace.connectedStorageId ?? undefined, typeHint) : null;
++  const customOnly = Boolean(customDetail && !customDetail.hasNative);
++  const view = Number.isInteger(tmdbId) && !customOnly
++    ? await getDetailView(tmdbId, workspace.connectedStorageId ?? undefined, typeHint, {
++        allowProxyStreams,
++      })
++    : null;
+ 
+   type VirtualEmbyAuth = { accountId: string; masterToken: string };
+   let virtualEmbyAuth: VirtualEmbyAuth | null = null;
+-  if (!isDemoMode() && view) {
++  if (!isDemoMode() && (view || customDetail)) {
+     const repo = getWorkflowRepository();
+     if (await isVirtualEmbyEnabled(repo)) {
+       const accountId = await getCurrentAccountId();
+@@ -185,15 +189,17 @@
+             virtualEmbyAuth={virtualEmbyAuth}
+           />
+         )
+-      ) : (
+-        <div className="quiet-state">
+-          <BackLink label={backLabel} fallbackHref={backHref} />
+-          <TriangleAlert size={24} aria-hidden />
+-          <strong>没有找到这部影片</strong>
+-          <span>回到搜索页重新查找。</span>
+-        </div>
+-      )}
+-      <GitHubNameplate />
++      ) : customDetail ? null : (
++        <div className="quiet-state">
++          <BackLink label={backLabel} fallbackHref={backHref} />
++          <TriangleAlert size={24} aria-hidden />
++          <strong>没有找到这部影片</strong>
++          <span>回到搜索页重新查找。</span>
++        </div>
++      )}
++      {customDetail ? <CustomMediaTitlePanel detail={customDetail} auth={virtualEmbyAuth} allowProxyStreams={allowProxyStreams}
++        standalone={!view} backLabel={backLabel} backHref={backHref} /> : null}
++      <GitHubNameplate />
+     </ShowShell>
+   );
+ }

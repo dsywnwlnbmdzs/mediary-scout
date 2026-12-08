@@ -1,12 +1,8 @@
 diff --git a/apps/web/app/settings/page.tsx b/apps/web/app/settings/page.tsx
 --- a/apps/web/app/settings/page.tsx
 +++ b/apps/web/app/settings/page.tsx
-@@ -12,7 +12,8 @@
- import { PushNotificationForm } from "../../components/push-notification-form";
- import { MediaServerRefreshForm } from "../../components/media-server-refresh-form";
- import { VirtualEmbyPanel } from "../../components/virtual-emby-panel";
--import { getVirtualEmbyBackfillStatus } from "../../lib/virtual-emby-backfill-runner";
-+import { getVirtualEmbyBackfillStatus } from "../../lib/virtual-emby-backfill-runner";
+@@ -16,4 +16,5 @@
+ import { getVirtualEmbyBackfillStatus } from "../../lib/virtual-emby-backfill-runner";
 +import { getCustomMediaEmbyRepository } from "../../lib/custom-media-library/service";
  import { PreferredLanguageForm } from "../../components/preferred-language-form";
  import { SelectionPreferenceForm } from "../../components/selection-preference-form";

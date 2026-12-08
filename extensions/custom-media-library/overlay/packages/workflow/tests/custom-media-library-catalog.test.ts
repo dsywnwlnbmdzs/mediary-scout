@@ -80,7 +80,7 @@ describe("Custom media Virtual Emby read adapter",()=>{
   it("marks a missing custom file independently, fails over, and leaves native data intact",async()=>{
     const {repository,native,req,missing}=await fixture();
     const resolve=vi.fn(async({fileId}:{fileId:string})=>{
-      if(fileId==="f1")throw new DriveFileNotFoundError("missing");
+      if(fileId==="f1")throw new DriveFileNotFoundError("pan115",fileId);
       return {url:"https://example.com/"+fileId,headers:{},supportsRedirect:true};
     });
     const stream=await handleVirtualEmbyRequest(req("Videos/mov_42/stream",undefined,{MediaSourceId:encodeEmbyMediaSourceId("s115","f1")}),{repository,resolveDownloadLink:resolve});

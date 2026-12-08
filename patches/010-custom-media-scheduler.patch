@@ -1,0 +1,13 @@
+diff --git a/apps/web/instrumentation.ts b/apps/web/instrumentation.ts
+--- a/apps/web/instrumentation.ts
++++ b/apps/web/instrumentation.ts
+@@ -28,5 +28,7 @@
+   const { runStartupMigrations } = await import("./lib/workflow-runtime");
+   await runStartupMigrations();
+   const { startBackgroundWorker } = await import("./lib/background-worker");
+-  startBackgroundWorker();
+-}
++  startBackgroundWorker();
++  const { startCustomMediaScheduler } = await import("./lib/custom-media-library/service");
++  startCustomMediaScheduler();
++}

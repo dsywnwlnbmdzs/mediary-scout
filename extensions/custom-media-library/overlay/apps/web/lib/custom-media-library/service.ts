@@ -9,6 +9,7 @@ import {
   type TrackedSeasonState, type WorkflowRepository,
 } from "@media-track/workflow";
 import { isDemoMode } from "../demo-mode";
+import { whileInFlight } from "../update-hold";
 import {
   createScanExecutorForStorage, getAccountScopedSettings, getWorkflowRepository, getTmdbAccesses,
   postgresConnectionString, isUpdateInProgress,
@@ -32,6 +33,10 @@ async function ready():Promise<State> {
       "account_id text NOT NULL,storage_id text NOT NULL,job_id text NOT NULL,status text NOT NULL,"+
       "stage text NOT NULL,done integer NOT NULL,total integer NOT NULL,updated_at timestamptz NOT NULL,"+
       "PRIMARY KEY(account_id,storage_id))");
+    await s.pool.query("CREATE TABLE IF NOT EXISTS custom_media_scan_config ("+
+      "account_id text NOT NULL,storage_id text NOT NULL,enabled boolean NOT NULL DEFAULT false,"+
+      "interval_minutes integer NOT NULL DEFAULT 60 CHECK(interval_minutes BETWEEN 15 AND 1440),"+
+      "PRIMARY KEY(account_id,storage_id))");
   })().catch(error=>{delete s.ready;throw error;});
   await s.ready;
   return s;
@@ -49,18 +54,22 @@ function summarize(s:CustomLibrarySnapshot) {
 export interface CustomMediaDriveView {
   id:string;label:string;provider:string;active:boolean;
   job:{status:string;stage:string;done:number;total:number}|null;
+  autoScan:boolean;intervalMinutes:number;
   libraries:Array<ReturnType<typeof summarize>>;
 }
 export async function getCustomMediaStatus(accountId:string):Promise<CustomMediaDriveView[]> {
   const s=await ready();
   const drives=(await getWorkflowRepository().listConnectedStorages(accountId)).filter(d=>supported(d.provider));
-  const [snapshots,jobs]=await Promise.all([
+  const [snapshots,jobs,configs]=await Promise.all([
     s.store.list(accountId),
     s.pool.query<Job>("SELECT job_id,storage_id,status,stage,done,total,updated_at FROM custom_media_scan_jobs WHERE account_id=$1",[accountId]),
+    s.pool.query<{storage_id:string;enabled:boolean;interval_minutes:number}>("SELECT storage_id,enabled,interval_minutes FROM custom_media_scan_config WHERE account_id=$1",[accountId]),
   ]);
   return drives.map(d=>{
     const job=jobs.rows.find(j=>j.storage_id===d.id);
+    const config=configs.rows.find(c=>c.storage_id===d.id);
     return {id:d.id,label:d.provider==="pan115"?"115 网盘":"夸克网盘",provider:d.provider,active:d.status==="active",
+      autoScan:config?.enabled??false,intervalMinutes:config?.interval_minutes??60,
       job:job?{status:job.status==="running" && Date.now()-new Date(job.updated_at).getTime()>120000?"interrupted":job.status,
         stage:job.stage,done:job.done,total:job.total}:null,
       libraries:snapshots.filter(snap=>snap.root.storageId===d.id).map(summarize)};
@@ -79,7 +88,8 @@ export async function startCustomMediaScan(accountId:string,storageId:string):Pr
   const jobId=randomUUID();
   const unlock=async()=>{
     try {if(held) await client.query("SELECT pg_advisory_unlock(hashtextextended($1,0))",[lockKey]);}
-    finally {client.release();}
+    catch {client.release(true);return;}
+    client.release();
   };
   try {
     const locked=await client.query<{locked:boolean}>("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked",[lockKey]);
@@ -101,8 +111,9 @@ export async function startCustomMediaScan(accountId:string,storageId:string):Pr
       [accountId,storageId,jobId]).then(r=>{if(r.rowCount!==1) abort.abort();}).catch(()=>abort.abort());
   },15000);
   heartbeat.unref();
-  void (async()=>{
+  void whileInFlight(async()=>{
     try {
+      if(isUpdateInProgress())throw Error("CUSTOM_MEDIA_UPDATE_HOLD");
       const nativeDirectoryIds=[drive.rootCid,drive.moviesCid,drive.tvCid,drive.animeCid].filter((cid):cid is string=>Boolean(cid));
       const roots=await discoverCustomLibraryRoots({reader:readonlyReader(createScanExecutorForStorage(drive)),accountId,storageId,
         accountRootId:"0",nativeDirectoryIds});
@@ -134,7 +145,7 @@ export async function startCustomMediaScan(accountId:string,storageId:string):Pr
       const stage=message.startsWith("CUSTOM_MEDIA_DIRECTORY_NOT_UNIQUE")?"目录不存在或名称重复":message.startsWith("CUSTOM_MEDIA_SCAN_LIMIT")?"扫描达到安全上限":"扫描失败，请检查网盘连接后重试";
       await update("failed",stage,0,0).catch(()=>undefined);
     } finally {clearInterval(heartbeat);await unlock().catch(()=>undefined);}
-  })();
+  });
   return {ok:true,message:"已开始只读扫描。"};
 }
 
@@ -168,4 +179,45 @@ export function getCustomMediaEmbyRepository(native:WorkflowRepository,imageItem
           qualityPreference:"",storageDirectoryId:"",totalEpisodes:1,latestAiredEpisode:1,latestAiredSource:"metadata" as const},episodes:[]};
     }}:{}),
   });
+}
+
+export async function setCustomMediaSchedule(accountId:string,storageId:string,enabled:boolean,intervalMinutes:number):Promise<void> {
+  if(!Number.isSafeInteger(intervalMinutes)||intervalMinutes<15||intervalMinutes>1440)throw Error("CUSTOM_MEDIA_INVALID_INTERVAL");
+  const drive=(await getWorkflowRepository().listConnectedStorages(accountId)).find(d=>d.id===storageId&&supported(d.provider));
+  if(!drive)throw Error("CUSTOM_MEDIA_STORAGE_NOT_FOUND");
+  await (await ready()).pool.query("INSERT INTO custom_media_scan_config(account_id,storage_id,enabled,interval_minutes) "+
+    "VALUES($1,$2,$3,$4) ON CONFLICT(account_id,storage_id) DO UPDATE SET enabled=EXCLUDED.enabled,interval_minutes=EXCLUDED.interval_minutes",
+    [accountId,storageId,enabled,intervalMinutes]);
+}
+
+/** Runs only on the self-hosted Node server. DB is the source of truth and
+ * per-drive advisory locks fence manual vs scheduled jobs. Limit automatic
+ * work to one active scan at a time on small hosts. */
+let schedulerBusy=false;
+async function scanDueCustomMedia():Promise<void> {
+  if(schedulerBusy||isUpdateInProgress())return;
+  schedulerBusy=true;
+  try {
+    const s=await ready();
+    const due=await s.pool.query<{account_id:string;storage_id:string}>(
+      "SELECT c.account_id,c.storage_id FROM custom_media_scan_config c "+
+      "JOIN connected_storages d ON d.id=c.storage_id AND d.account_id=c.account_id AND d.status='active' AND d.provider IN ('pan115','quark') "+
+      "LEFT JOIN custom_media_scan_jobs j ON j.account_id=c.account_id AND j.storage_id=c.storage_id "+
+      "WHERE c.enabled AND (j.updated_at IS NULL OR (j.status<>'running' AND j.updated_at <= now()-make_interval(mins=>c.interval_minutes)) "+
+      "OR (j.status='running' AND j.updated_at < now()-interval '2 minutes')) "+
+      "AND NOT EXISTS (SELECT 1 FROM custom_media_scan_jobs r WHERE r.status='running' AND r.updated_at >= now()-interval '2 minutes') "+
+      "ORDER BY j.updated_at ASC NULLS FIRST LIMIT 1",
+    );
+    const row=due.rows[0];
+    if(row)await startCustomMediaScan(row.account_id,row.storage_id);
+  }catch {
+    // Preserve old catalog; next scheduled tick retries.
+  }finally{schedulerBusy=false;}
+}
+const schedulerGlobal=globalThis as typeof globalThis & {__customMediaSchedulerStarted?:boolean};
+export function startCustomMediaScheduler():void {
+  if(isDemoMode()||!process.env.MEDIA_TRACK_POSTGRES_URL||schedulerGlobal.__customMediaSchedulerStarted)return;
+  schedulerGlobal.__customMediaSchedulerStarted=true;
+  const timer=setInterval(()=>void scanDueCustomMedia(),60000);
+  timer.unref();
 }

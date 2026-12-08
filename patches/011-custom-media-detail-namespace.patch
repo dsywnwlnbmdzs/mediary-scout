@@ -1,0 +1,16 @@
+diff --git a/apps/web/lib/title-hub.ts b/apps/web/lib/title-hub.ts
+--- a/apps/web/lib/title-hub.ts
++++ b/apps/web/lib/title-hub.ts
+@@ -454,9 +454,9 @@
+   await ensureDemoSeeded(repository);
+   const now = new Date().toISOString();
+ 
+-  const trackedForTitle = (await repository.listTrackedSeasonStates(scope)).filter(
+-    (state) => state.title.tmdbId === tmdbId,
+-  );
++  const trackedForTitle = (await repository.listTrackedSeasonStates(scope)).filter(
++    (state) => state.title.tmdbId === tmdbId && (typeHint === undefined || (typeHint === "movie") === (state.title.type === "movie")),
++  );
+   const movieStates = trackedForTitle.filter((state) => state.title.type === "movie");
+   if (movieStates.length > 0) {
+     const movieState = movieStates[0]!;

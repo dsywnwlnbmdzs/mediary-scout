@@ -1,0 +1,35 @@
+diff --git a/apps/web/components/direct-play-button.tsx b/apps/web/components/direct-play-button.tsx
+--- a/apps/web/components/direct-play-button.tsx
++++ b/apps/web/components/direct-play-button.tsx
+@@ -6,15 +6,17 @@
+ export interface DirectPlayButtonProps {
+   embyItemId: string;
+   /** Short-lived, item-scoped playback token (`pt_...`). */
+-  playbackToken: string;
+-  label?: string;
++  playbackToken: string;
++  mediaSourceId?: string;
++  label?: string;
+   compact?: boolean;
+ }
+ 
+ export function DirectPlayButton({
+   embyItemId,
+-  playbackToken,
+-  label = "播放",
++  playbackToken,
++  mediaSourceId,
++  label = "播放",
+   compact = false,
+ }: DirectPlayButtonProps) {
+   const [open, setOpen] = useState(false);
+@@ -54,7 +56,8 @@
+ 
+   const buildStreamUrl = (): string => {
+     const origin = typeof window !== "undefined" ? window.location.origin : "";
+-    return `${origin}/emby/Videos/${encodeURIComponent(embyItemId)}/stream?Static=true&api_key=${encodeURIComponent(playbackToken)}`;
++    const version = mediaSourceId ? `&MediaSourceId=${encodeURIComponent(mediaSourceId)}` : "";
++    return `${origin}/emby/Videos/${encodeURIComponent(embyItemId)}/stream?Static=true&api_key=${encodeURIComponent(playbackToken)}${version}`;
+   };
+ 
+   const toggleMenu = (event: React.MouseEvent) => {
