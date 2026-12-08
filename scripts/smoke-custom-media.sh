@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Run only on disposable GitHub Actions smoke containers; never against a user DB.
+set -Eeuo pipefail
+[[ "$CI" == true && "$GITHUB_ACTIONS" == true ]]
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' smoke-db | grep -Fxq 'POSTGRES_PASSWORD=smoke-only'
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' smoke-web | grep -Fxq 'MEDIA_TRACK_POSTGRES_URL=postgres://mediatrack:smoke-only@smoke-db:5432/mediatrack'
+base=http://127.0.0.1:33000
+owner_token=0123456789abcdef0123456789abcdef0123456789abcdef
+guest_token=fedcba9876543210fedcba9876543210fedcba9876543210
+sql() { docker exec -i smoke-db psql -X -v ON_ERROR_STOP=1 -U mediatrack -d mediatrack "$@"; }
+[[ "$(sql -tAc 'SELECT count(*) FROM connected_storages')" == 0 ]]
+[[ "$(sql -tAc 'SELECT count(*) FROM tracked_seasons')" == 0 ]]
+# Seed only synthetic independent media records in the disposable database.
+# Fake accounts contain no cloud credentials; no actual streaming is requested.
+python3 - <<'PY' | sql
+import json
+def q(value):
+    return "'" + str(value).replace("'", "''") + "'"
+def stmt(table, columns, vals):
+    print("INSERT INTO " + table + "(" + ",".join(columns) + ") VALUES (" + ",".join(q(v) for v in vals) + ");")
+print("BEGIN;")
+now="2026-11-29T00:00:00.000Z"
+owner="acct_default"
+guest="acct_preview_smoke_guest"
+stmt("accounts",["id","username","password_hash","is_owner","created_at"],[guest,"preview_smoke_guest","","false",now])
+for aid,sid,provider in [(owner,"smoke115","pan115"),(owner,"smokequark","quark"),(guest,"smokeguest115","pan115")]:
+    stmt("connected_storages",["id","account_id","provider","provider_uid","label","payload","root_cid","movies_cid","tv_cid","anime_cid","created_at","status"],[sid,aid,provider,sid,sid,"{}",sid+"_native",sid+"_movies",sid+"_tv",sid+"_anime",now,"active"])
+print("INSERT INTO app_settings(key,value) VALUES ('virtual_emby_enabled','1') ON CONFLICT(key) DO UPDATE SET value='1';")
+for aid,token in [(owner,"0123456789abcdef"*3),(guest,"fedcba9876543210"*3)]:
+    print("INSERT INTO account_settings(account_id,key,value) VALUES ("+q(aid)+",'virtual_emby_token',"+q(token)+") ON CONFLICT(account_id,key) DO UPDATE SET value=EXCLUDED.value;")
+def snapshot(aid,sid,kind,tmdb,title,versions):
+    rid=sid+"_external_"+kind
+    root=dict(accountId=aid,storageId=sid,directoryId=rid,mediaType=kind,name="Smoke library/"+kind)
+    media=dict(id="tmdb_"+("movie" if kind=="movie" else "tv")+"_"+str(tmdb),tmdbId=tmdb,type=kind,title=title,originalTitle=title,year=2024,aliases=[],posterPath="/smoke-fixture.jpg",overview="Disposable synthetic fixture")
+    seasons=[] if kind=="movie" else [dict(seasonNumber=1,totalEpisodes=2,latestAiredEpisode=2)]
+    files=[]; resolutions=[]
+    for fid,size,ep in versions:
+        name=fid+".mkv"
+        files.append(dict(fileId=fid,directoryId=rid+"_"+fid,path=title+"/"+name,name=name,sizeBytes=size,titleHint=title,yearHint=2024,tmdbIdHint=tmdb,seasonNumber=1,episodeNumber=ep,quality="2160P"))
+        resolutions.append(dict(fileId=fid,status="matched",details=dict(title=media,seasons=seasons)))
+    data=dict(root=root,scannedAt=now,directories=len(files)+1,files=files,resolutions=resolutions)
+    stmt("custom_media_library_snapshots",["account_id","storage_id","directory_id","media_type","scanned_at","snapshot"],[aid,sid,rid,kind,now,json.dumps(data,ensure_ascii=False)])
+snapshot(owner,"smoke115","movie",900001,"PreviewSmokeMovie",[("movie115a",11000,1),("movie115b",22000,1)])
+snapshot(owner,"smokequark","movie",900001,"PreviewSmokeMovie",[("moviequark",33000,1)])
+snapshot(owner,"smoke115","tv",900002,"PreviewSmokeSeries",[("series1",44000,1),("series2",55000,2)])
+snapshot(owner,"smokequark","anime",900003,"PreviewSmokeAnime",[("anime1",66000,1)])
+snapshot(guest,"smokeguest115","movie",900004,"PreviewSmokeGuest",[("guestmovie",77000,1)])
+print("COMMIT;")
+PY
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+web_get() { curl -fsS --max-time 90 "$base$1" -o "$2"; }
+emby_get() {
+  local token=$1 path=$2
+  shift 2
+  curl -fsS --max-time 45 -H "X-Emby-Token: $token" "$@" "$base/emby/$path"
+}
+web_get '/?tab=library' "$tmp/home.html"
+grep -Fq 'PreviewSmokeMovie' "$tmp/home.html"
+grep -Fq 'PreviewSmokeSeries' "$tmp/home.html"
+grep -Fq 'PreviewSmokeAnime' "$tmp/home.html"
+if grep -Fq 'PreviewSmokeGuest' "$tmp/home.html"; then
+  echo "Guest item leaked to owner library" >&2; exit 1
+fi
+web_get '/show/900001?from=library&t=movie' "$tmp/detail.html"
+grep -Fq 'PreviewSmokeMovie' "$tmp/detail.html"
+grep -Fq 'movie115a.mkv' "$tmp/detail.html"
+grep -Fq 'movie115b.mkv' "$tmp/detail.html"
+grep -Fq 'moviequark.mkv' "$tmp/detail.html"
+grep -Fq '播放此版本' "$tmp/detail.html"
+emby_get "$owner_token" 'Items/Counts' | jq -e '.MovieCount==1 and .SeriesCount==2 and .EpisodeCount==3' >/dev/null
+emby_get "$owner_token" 'Items?Ids=mov_900001' > "$tmp/movie.json"
+jq -e '.TotalRecordCount==1 and .Items[0].Name=="PreviewSmokeMovie" and (.Items[0].MediaSources|map(.Size)|sort)==[11000,22000,33000] and (.Items[0].MediaSources|map(.Id)|unique|length)==3 and (.Items[0].MediaSources|all(.[];.DirectStreamUrl|contains("MediaSourceId=")))' "$tmp/movie.json" >/dev/null
+emby_get "$owner_token" 'Items?Ids=mov_900001' -H 'CF-Ray: smoke-remote' > "$tmp/remote.json"
+jq -e '.TotalRecordCount==1 and (.Items[0].MediaSources|map(.Size)|sort)==[11000,22000]' "$tmp/remote.json" >/dev/null
+emby_get "$guest_token" 'Items?Ids=mov_900001,mov_900004' | jq -e '.TotalRecordCount==1 and .Items[0].Name=="PreviewSmokeGuest"' >/dev/null
+emby_get "$owner_token" 'Items?Ids=mov_900004' | jq -e '.TotalRecordCount==0' >/dev/null
+# Simulate an independently marked missing file and ensure the remaining versions
+# are still advertised. This does not delete a remote file.
+sql -c "UPDATE custom_media_library_snapshots SET snapshot=jsonb_set(snapshot,'{missingFileIds}','[\"movie115a\"]'::jsonb) WHERE account_id='acct_default' AND storage_id='smoke115' AND media_type='movie'" >/dev/null
+emby_get "$owner_token" 'Items?Ids=mov_900001' | jq -e '(.Items[0].MediaSources|map(.Size)|sort)==[22000,33000]' >/dev/null
+[[ "$(sql -tAc 'SELECT (SELECT count(*) FROM tracked_seasons)+(SELECT count(*) FROM workflow_runs)+(SELECT count(*) FROM episode_copies)')" == 0 ]]
+echo 'CUSTOM_MEDIA_END_TO_END_OK'
