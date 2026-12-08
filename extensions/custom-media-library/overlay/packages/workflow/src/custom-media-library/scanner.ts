@@ -104,7 +104,7 @@ export function parseCustomMediaFile(input: {
     seasonNumber = 1;
     episodeNumber = 1;
   } else {
-    const multi = /S\d{1,2}E\d{1,4}(?:[ ._]*(?:E\d{1,4}|-\d{1,4}))/i.test(name) ||
+    const multi = /S\d{1,2}E\d{1,4}(?:[ ._-]*E\d{1,4}(?!\d)|[ ._]*[-~][ ._]*\d{1,4}(?![\dA-Za-z]))/i.test(name) ||
       /S\d{1,2}E\d{1,4}.*S\d{1,2}E\d{1,4}/i.test(name);
     if (!multi) {
       const explicit = /S(\d{1,2})E(\d{1,4})(?!\d)/i.exec(name);

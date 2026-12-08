@@ -56,6 +56,8 @@ describe("custom media read-only discovery and scan", () => {
     expect(parse("Series.S02E03.1080p.mkv")).toMatchObject({seasonNumber:2,episodeNumber:3});
     expect(parse("第3集.mkv")).toMatchObject({seasonNumber:2,episodeNumber:3});
     expect(parse("Series.S02E03-E04.mkv")).toMatchObject({seasonNumber:null,episodeNumber:null});
+    expect(parse("Series.S02E03-04.mkv")).toMatchObject({seasonNumber:null,episodeNumber:null});
+    expect(parse("Series.S02E03-1080p.mkv")).toMatchObject({seasonNumber:2,episodeNumber:3});
     expect(parse("Series.S01E03.mkv")).toMatchObject({seasonNumber:null,episodeNumber:null});
     expect(parse("03.mkv",["Series (2024)"])).toMatchObject({seasonNumber:null,episodeNumber:null});
   });
