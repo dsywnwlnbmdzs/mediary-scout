@@ -33,6 +33,13 @@ export class CustomMediaSnapshotStore {
     );
     return result.rowCount === 1;
   }
+  /** Only after a verified new category was saved. Never mutate the drive, and
+   * never remove another category or account's index. */
+  async pruneSupersededRoot(root:CustomLibraryRoot,db:Pick<Pool,"query">=this.pool):Promise<void> {
+    await this.ensureSchema();
+    await db.query("DELETE FROM custom_media_library_snapshots WHERE account_id=$1 AND storage_id=$2 AND media_type=$3 AND directory_id<>$4",
+      [root.accountId,root.storageId,root.mediaType,root.directoryId]);
+  }
   async get(root: Pick<CustomLibraryRoot, "accountId" | "storageId" | "directoryId">): Promise<CustomLibrarySnapshot | null> {
     await this.ensureSchema();
     const result = await this.pool.query<{snapshot: CustomLibrarySnapshot}>(

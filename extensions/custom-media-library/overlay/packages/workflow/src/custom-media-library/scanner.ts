@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { MediaType, PackageTreeFile } from "../domain.js";
 import type { StorageExecutor } from "../ports.js";
 import type { CustomMediaResolution } from "./resolve.js";
@@ -30,12 +31,14 @@ export interface CustomLibrarySnapshot {
   files: CustomMediaFile[];
   resolutions?: CustomMediaResolution[];
   missingFileIds?: string[];
+  /** A resumed inventory is not proof of absence. Preserve old missing candidates until a fresh scan. */
+  resumed?: boolean;
 }
 
 const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|mts|mpg|mpeg|wmv|webm|flv|rmvb|vob|iso)$/i;
 const EXTRA = /(?:^|[ ._\-\/])(?:sample|trailer|teaser|featurette|extras?|bonus)(?:[ ._\-\/]|$)|预告片|花絮|幕后/i;
 const ACCOUNT_ROOTS = new Set(["", "0", "-11", "/"]);
-const DEFAULT_LIMITS = { maxDepth: 16, maxDirectories: 1500, maxFiles: 100000 };
+const DEFAULT_LIMITS = { maxDepth: 24, maxDirectories: 10000, maxFiles: 100000 };
 
 function checkId(id: string): void {
   if (ACCOUNT_ROOTS.has(id.trim())) throw new Error("CUSTOM_MEDIA_UNSAFE_DIRECTORY");
@@ -136,50 +139,134 @@ export function parseCustomMediaFile(input: {
     sizeBytes: input.file.sizeBytes, seasonNumber, episodeNumber, quality };
 }
 
-/** Bounded read-only traversal. Incomplete results are never returned as a snapshot. */
-export async function scanCustomLibrary(input: {
-  reader: CustomMediaReader;
-  root: CustomLibraryRoot;
-  nativeDirectoryIds: readonly string[];
-  limits?: Partial<typeof DEFAULT_LIMITS>;
-  signal?: AbortSignal;
-  now?: () => Date;
-}): Promise<CustomLibrarySnapshot> {
-  const limits = { ...DEFAULT_LIMITS, ...input.limits };
-  for (const n of Object.values(limits)) {
-    if (!Number.isSafeInteger(n) || n < 1) throw new Error("CUSTOM_MEDIA_INVALID_LIMIT");
+export interface CustomDirectoryListing {
+  files:PackageTreeFile[];
+  directories:Array<{id:string;name:string}>;
+}
+export interface CustomDirectoryCheckpoint {
+  directoryId:string;
+  parents:string[];
+  listing:CustomDirectoryListing;
+}
+export interface CustomDirectoryCheckpointSink {
+  /** Resume only a matching, bounded-age inventory; do not treat cache as current cloud evidence. */
+  open(fingerprint:string):Promise<CustomDirectoryCheckpoint[]>;
+  save(entry:CustomDirectoryCheckpoint):Promise<void>;
+  clear():Promise<void>;
+}
+function validName(name:string):boolean {
+  return Boolean(name && name!=="." && name!==".." && !name.includes("/") && !name.includes("\\"));
+}
+function verifyListing(listing:CustomDirectoryListing):void {
+  const seen=new Set<string>();
+  for(const child of listing.directories) {
+    checkId(child.id);
+    if(!validName(child.name)||seen.has(child.id))throw Error("CUSTOM_MEDIA_INVALID_DIRECTORY_ENTRY");
+    seen.add(child.id);
   }
-  const native = new Set(input.nativeDirectoryIds);
-  const seenDirs = new Set<string>();
-  const files = new Map<string, CustomMediaFile>();
-  const walk = async (directoryId: string, parents: string[]): Promise<void> => {
-    input.signal?.throwIfAborted();
-    checkId(directoryId);
-    if (native.has(directoryId)) throw new Error("CUSTOM_MEDIA_NATIVE_DIRECTORY");
-    if (seenDirs.has(directoryId)) throw new Error("CUSTOM_MEDIA_DUPLICATE_DIRECTORY");
-    if (parents.length >= limits.maxDepth || seenDirs.size >= limits.maxDirectories) throw new Error("CUSTOM_MEDIA_SCAN_LIMIT");
-    seenDirs.add(directoryId);
-    const listing = input.reader.listCustomMediaDirectory ? await input.reader.listCustomMediaDirectory(directoryId) : {
-      files: await input.reader.listTree({ directoryId, maxDepth: 1 }), directories: await input.reader.listChildDirectories(directoryId),
-    };
-    for (const file of listing.files) {
-      input.signal?.throwIfAborted();
-      if (file.path.includes("/") || file.path.includes("\\")) throw new Error("CUSTOM_MEDIA_NON_SHALLOW_LISTING");
-      const item = parseCustomMediaFile({ mediaType: input.root.mediaType, relativeDirectory: parents, directoryId, file });
-      if (!item) continue;
-      if (files.has(item.fileId)) throw new Error("CUSTOM_MEDIA_DUPLICATE_FILE");
-      if (files.size >= limits.maxFiles) throw new Error("CUSTOM_MEDIA_SCAN_LIMIT");
-      files.set(item.fileId, item);
+  for(const file of listing.files) {
+    if(!file.providerFileId||!validName(file.path)||seen.has(file.providerFileId)||!Number.isFinite(file.sizeBytes)||file.sizeBytes<0) {
+      throw Error("CUSTOM_MEDIA_INVALID_FILE_ENTRY");
     }
-    for (const child of listing.directories) {
-      if (!child.name || child.name === "." || child.name === ".." || child.name.includes("/") || child.name.includes("\\")) {
-        throw new Error("CUSTOM_MEDIA_INVALID_DIRECTORY_NAME");
-      }
-      await walk(child.id, [...parents, child.name]);
-    }
+    seen.add(file.providerFileId);
+  }
+}
+function listingFingerprint(listing:CustomDirectoryListing):string {
+  const files=listing.files.map(f=>JSON.stringify([f.providerFileId,f.path,f.sizeBytes])).sort();
+  const dirs=listing.directories.map(d=>JSON.stringify([d.id,d.name])).sort();
+  return createHash("sha256").update(JSON.stringify([files,dirs])).digest("hex");
+}
+
+/** Bounded, resumable, read-only traversal. Checkpoints are private working data,
+ * not the playable index. A failed category never replaces a published snapshot.
+ * On resume, refresh the category root first and reuse only same-path directory
+ * records from the same scan generation. Recheck the root before publication. */
+export async function scanCustomLibrary(input:{
+  reader:CustomMediaReader;
+  root:CustomLibraryRoot;
+  nativeDirectoryIds:readonly string[];
+  limits?:Partial<typeof DEFAULT_LIMITS>;
+  signal?:AbortSignal;
+  now?:()=>Date;
+  checkpoint?:CustomDirectoryCheckpointSink;
+  bindingIdentity?:string;
+  onProgress?:(progress:{doneDirectories:number;discoveredDirectories:number;files:number;reusedDirectories:number})=>Promise<void>|void;
+}):Promise<CustomLibrarySnapshot> {
+  const limits={...DEFAULT_LIMITS,...input.limits};
+  for(const n of Object.values(limits))if(!Number.isSafeInteger(n)||n<1)throw Error("CUSTOM_MEDIA_INVALID_LIMIT");
+  const native=new Set(input.nativeDirectoryIds);
+  const seenDirs=new Set<string>();
+  const seenFiles=new Set<string>();
+  const files=new Map<string,CustomMediaFile>();
+  let discovered=1,reused=0;
+  const checkDir=(id:string)=>{
+    checkId(id);
+    if(native.has(id))throw Error("CUSTOM_MEDIA_NATIVE_DIRECTORY");
+    if(seenDirs.has(id))throw Error("CUSTOM_MEDIA_DUPLICATE_DIRECTORY");
   };
-  await walk(input.root.directoryId, []);
+  const read=async(id:string):Promise<CustomDirectoryListing>=>{
+    input.signal?.throwIfAborted();
+    const listing=input.reader.listCustomMediaDirectory?await input.reader.listCustomMediaDirectory(id):{
+      files:await input.reader.listTree({directoryId:id,maxDepth:1}),
+      directories:await input.reader.listChildDirectories(id),
+    };
+    verifyListing(listing);
+    return listing;
+  };
+  checkDir(input.root.directoryId);
+  const rootListing=await read(input.root.directoryId);
+  const rootHash=listingFingerprint(rootListing);
+  const fingerprint=createHash("sha256").update(JSON.stringify([
+    1,input.root.accountId,input.root.storageId,input.root.directoryId,input.root.mediaType,input.root.name,
+    input.bindingIdentity??"",[...native].sort(),rootHash,
+  ])).digest("hex");
+  const cache=new Map((await input.checkpoint?.open(fingerprint)??[]).map(row=>[row.directoryId,row]));
+  const stack:Array<{id:string;parents:string[];listing?:CustomDirectoryListing}>=[
+    {id:input.root.directoryId,parents:[],listing:rootListing},
+  ];
+  let lastReport=0;
+  while(stack.length) {
+    input.signal?.throwIfAborted();
+    const node=stack.pop()!;
+    checkDir(node.id);
+    if(node.parents.length>=limits.maxDepth||seenDirs.size>=limits.maxDirectories)throw Error("CUSTOM_MEDIA_SCAN_LIMIT");
+    seenDirs.add(node.id);
+    const prior=cache.get(node.id);
+    const samePath=prior&&JSON.stringify(prior.parents)===JSON.stringify(node.parents);
+    const useCached=!node.listing&&samePath;
+    const listing=node.listing??(useCached?prior!.listing:await read(node.id));
+    verifyListing(listing);
+    if(useCached)reused++;
+    for(const file of listing.files) {
+      if(seenFiles.has(file.providerFileId))throw Error("CUSTOM_MEDIA_DUPLICATE_FILE");
+      seenFiles.add(file.providerFileId);
+      const item=parseCustomMediaFile({mediaType:input.root.mediaType,relativeDirectory:node.parents,directoryId:node.id,file});
+      if(!item)continue;
+      if(files.size>=limits.maxFiles)throw Error("CUSTOM_MEDIA_SCAN_LIMIT");
+      files.set(item.fileId,item);
+    }
+    for(const child of listing.directories) {
+      checkDir(child.id);
+      if(discovered>=limits.maxDirectories)throw Error("CUSTOM_MEDIA_SCAN_LIMIT");
+      discovered++;
+      stack.push({id:child.id,parents:[...node.parents,child.name]});
+    }
+    // Never cache the category root: it is the membership fence for every resume.
+    if(input.checkpoint&&!node.listing&&!useCached) {
+      await input.checkpoint.save({directoryId:node.id,parents:node.parents,listing});
+    }
+    const now=Date.now();
+    if(input.onProgress&&(seenDirs.size===1||stack.length===0||now-lastReport>=3000)) {
+      lastReport=now;
+      await input.onProgress({doneDirectories:seenDirs.size,discoveredDirectories:discovered,files:files.size,reusedDirectories:reused});
+    }
+  }
   input.signal?.throwIfAborted();
-  return { root: input.root, scannedAt: (input.now ?? (() => new Date()))().toISOString(),
-    directories: seenDirs.size, files: [...files.values()].sort((a, b) => a.path.localeCompare(b.path)) };
+  if(input.checkpoint&&listingFingerprint(await read(input.root.directoryId))!==rootHash) {
+    await input.checkpoint.clear();
+    throw Error("CUSTOM_MEDIA_ROOT_CHANGED_DURING_SCAN");
+  }
+  input.signal?.throwIfAborted();
+  return {root:input.root,scannedAt:(input.now??(()=>new Date()))().toISOString(),directories:seenDirs.size,
+    files:[...files.values()].sort((a,b)=>a.path.localeCompare(b.path)),...(reused>0?{resumed:true}:{})};
 }

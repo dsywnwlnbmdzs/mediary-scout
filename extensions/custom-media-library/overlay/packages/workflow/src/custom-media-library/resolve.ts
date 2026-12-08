@@ -92,5 +92,18 @@ export async function resolveCustomLibrarySnapshot(input:{
     }
   }
   input.signal?.throwIfAborted();
+  if(snapshot.resumed&&sameRoot&&input.prior) {
+    // Cached branch listings are useful for discovering files, but they do not
+    // establish absence at a single point in time. Retain old entries not seen
+    // until the next wholly fresh complete scan. Missing flags are also retained.
+    const observed=new Set(snapshot.files.map(f=>f.fileId));
+    const carried=input.prior.files.filter(f=>!observed.has(f.fileId));
+    for(const file of carried) {
+      const old=oldResults.get(file.fileId);
+      if(old)result.push(old);
+    }
+    return {...snapshot,files:[...snapshot.files,...carried].sort((a,b)=>a.path.localeCompare(b.path)),
+      resolutions:result,...(input.prior.missingFileIds?.length?{missingFileIds:[...input.prior.missingFileIds]}:{})};
+  }
   return {...snapshot,resolutions:result};
 }

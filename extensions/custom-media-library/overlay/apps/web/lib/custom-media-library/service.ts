@@ -2,7 +2,7 @@ import "server-only";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
 import {
-  CustomMediaSnapshotStore, discoverCustomLibraryRoots, scanCustomLibrary, resolveCustomLibrarySnapshot,
+  CustomMediaSnapshotStore, CustomMediaCheckpointStore, discoverCustomLibraryRoots, scanCustomLibrary, resolveCustomLibrarySnapshot,
   createTmdbMetadataProvider, createTmdbSearchProvider, prepareMovieTarget, prepareSeriesTarget,
   projectCustomMedia, emptyCustomMediaProjection, withCustomMediaCatalog, parseEmbyItemId,
   type CustomMediaReader, type CustomLibrarySnapshot, type CustomMetadataReader, type CustomMediaProjection,
@@ -132,20 +132,32 @@ export async function startCustomMediaScan(accountId:string,storageId:string):Pr
       for(const root of roots) {
         abort.signal.throwIfAborted();
         await update("running","扫描 "+root.name,0,0);
-        const snapshot=await scanCustomLibrary({reader:readonlyReader(createScanExecutorForStorage(drive)),root,nativeDirectoryIds,signal:abort.signal});
+        const checkpoint=new CustomMediaCheckpointStore(client,root);
+        const snapshot=await scanCustomLibrary({reader:readonlyReader(createScanExecutorForStorage(drive)),root,nativeDirectoryIds,signal:abort.signal,
+          checkpoint,bindingIdentity:drive.providerUid,
+          onProgress:p=>update("running",(p.reusedDirectories?"继续扫描 ":"扫描 ")+root.name+" · "+p.files+" 个视频",p.doneDirectories,p.discoveredDirectories),
+        });
         await update("running","识别 "+root.name,0,snapshot.files.length);
         const resolved=await resolveCustomLibrarySnapshot({snapshot,reader:metadataReader,prior:await s.store.get(root),signal:abort.signal,
           onProgress:(done,total)=>update("running","识别 "+root.name,done,total)});
         abort.signal.throwIfAborted();
         const current=(await repo.listConnectedStorages(accountId)).find(d=>d.id===storageId && d.status==="active" && d.providerUid===drive.providerUid);
         if(!current) throw Error("CUSTOM_MEDIA_STORAGE_CHANGED");
-        await s.store.save(resolved,client);
+        // Publish the new category and retire an obsolete category ID atomically.
+        // A failed scan never removes the old playable index.
+        await client.query("BEGIN");
+        try {
+          const saved=await s.store.save(resolved,client);
+          if(saved)await s.store.pruneSupersededRoot(root,client);
+          await client.query("COMMIT");
+        }catch(error){await client.query("ROLLBACK").catch(()=>undefined);throw error;}
+        await checkpoint.clear();
       }
       await update("completed","扫描完成",3,3);
     } catch(error) {
       // No cloud URLs, credentials or upstream payloads in the client-facing status.
       const message=error instanceof Error?error.message:"";
-      const stage=message.startsWith("CUSTOM_MEDIA_DIRECTORY_NOT_UNIQUE")?"目录不存在或名称重复":message.startsWith("CUSTOM_MEDIA_SCAN_LIMIT")?"扫描达到安全上限":"扫描失败，请检查网盘连接后重试";
+      const stage=message.startsWith("CUSTOM_MEDIA_DIRECTORY_NOT_UNIQUE")?"目录不存在或名称重复":message.startsWith("CUSTOM_MEDIA_SCAN_LIMIT")?"扫描达到安全上限，旧索引已保留":message.includes("ROOT_CHANGED_DURING_SCAN")?"扫描期间目录发生变化，请重新扫描":message.includes("INCOMPLETE_LIST")||message.includes("DUPLICATE")?"网盘清单不完整，已保护旧索引":"扫描中断，重试时优先恢复已完成的目录";
       await update("failed",stage,0,0).catch(()=>undefined);
     } finally {clearInterval(heartbeat);await unlock().catch(()=>undefined);}
   });

@@ -108,3 +108,57 @@ describe("manual match survives rescans",()=>{
     expect(resolved.resolutions?.find(r=>r.fileId===first.fileId)).toMatchObject({status:"matched",source:"manual",details});
   });
 });
+
+import type {CustomDirectoryCheckpoint,CustomDirectoryCheckpointSink,CustomMediaReader as CheckpointReader} from "../src/custom-media-library/scanner.js";
+
+describe("resumable directory inventory",()=>{
+  function checkpoint(){
+    let hash="";
+    const entries=new Map<string,CustomDirectoryCheckpoint>();
+    const sink:CustomDirectoryCheckpointSink={
+      open:async h=>{if(h!==hash){hash=h;entries.clear();}return [...entries.values()];},
+      save:async row=>{entries.set(row.directoryId,row);},
+      clear:async()=>{entries.clear();},
+    };
+    return {sink,entries};
+  }
+  function fake(fail:boolean,changed=false){
+    const read=vi.fn(async(id:string)=>{
+      if(id==="movies")return {files:[],directories:[{id:"a",name:changed?"Renamed (2024) {tmdb-42}":"Example (2024) {tmdb-42}"},{id:"b",name:"Another (2024) {tmdb-43}"}]};
+      if(id==="a"&&fail)throw Error("network");
+      return {files:[mk(id+".mkv",id+"file")],directories:[]};
+    });
+    const reader:CheckpointReader={listCustomMediaDirectory:read,listTree:vi.fn(async()=>[]),listChildDirectories:vi.fn(async()=>[])};
+    return {reader,read};
+  }
+  it("resumes completed directories but always refreshes the root",async()=>{
+    const {sink,entries}=checkpoint();
+    const first=fake(true);
+    await expect(scanCustomLibrary({reader:first.reader,root,nativeDirectoryIds:[],checkpoint:sink})).rejects.toThrow("network");
+    expect([...entries.keys()]).toEqual(["b"]);
+    const second=fake(false);
+    const result=await scanCustomLibrary({reader:second.reader,root,nativeDirectoryIds:[],checkpoint:sink});
+    expect(result.resumed).toBe(true);
+    expect(result.files.map(f=>f.fileId).sort()).toEqual(["afile","bfile"]);
+    expect(second.read.mock.calls.map(c=>c[0])).toEqual(["movies","a","movies"]);
+  });
+  it("invalidates an interrupted inventory when the root membership/name changes",async()=>{
+    const {sink}=checkpoint();
+    await expect(scanCustomLibrary({reader:fake(true).reader,root,nativeDirectoryIds:[],checkpoint:sink})).rejects.toThrow();
+    const second=fake(false,true);
+    const result=await scanCustomLibrary({reader:second.reader,root,nativeDirectoryIds:[],checkpoint:sink});
+    expect(result.resumed).toBeUndefined();
+    expect(second.read.mock.calls.map(c=>c[0])).toContain("b");
+  });
+  it("a resumed scan cannot remove previously indexed unseen files or clear missing markers",async()=>{
+    const snapshot=await scanCustomLibrary({reader:fake(false).reader,root,nativeDirectoryIds:[]});
+    const prior={...snapshot,missingFileIds:[snapshot.files[0]!.fileId]};
+    const result=await resolveCustomLibrarySnapshot({snapshot:{...snapshot,resumed:true,files:[]},prior,reader:{lookup:async()=>{throw Error("unexpected");},search:async()=>[]}});
+    expect(result.files).toEqual(prior.files);
+    expect(result.missingFileIds).toEqual(prior.missingFileIds);
+  });
+  it("rejects duplicate non-video IDs too, rather than trusting a partial list",async()=>{
+    const bad:CheckpointReader={listChildDirectories:async()=>[],listTree:async()=>[mk("a.nfo","dup"),mk("b.nfo","dup")]};
+    await expect(scanCustomLibrary({reader:bad,root,nativeDirectoryIds:[]})).rejects.toThrow("INVALID_FILE_ENTRY");
+  });
+});

@@ -35,3 +35,25 @@ d("Independent custom-media PostgreSQL persistence",()=>{
     }
   },10000);
 });
+
+import {CustomMediaCheckpointStore} from "../src/custom-media-library/checkpoint-store.js";
+d("Custom scan checkpoint persistence",()=>{
+  it("isolates checkpoint generations and discards mismatched root fingerprints",async()=>{
+    const pool=new pg.Pool({connectionString});
+    const accountId="custom_checkpoint_"+randomUUID();
+    const root={accountId,storageId:"s115",directoryId:"root",mediaType:"movie" as const,name:"我的媒体库/电影"};
+    const a=new CustomMediaCheckpointStore(pool,root),b=new CustomMediaCheckpointStore(pool,{...root,accountId:accountId+"other"});
+    const entry={directoryId:"child",parents:["Example"],listing:{files:[{providerFileId:"f",path:"a.mkv",sizeBytes:1}],directories:[]}};
+    try{
+      expect(await a.open("one")).toEqual([]);
+      await a.save(entry);
+      expect(await new CustomMediaCheckpointStore(pool,root).open("one")).toEqual([entry]);
+      expect(await b.open("one")).toEqual([]);
+      expect(await a.open("two")).toEqual([]);
+      expect(await a.open("one")).toEqual([]);
+    }finally{
+      await pool.query("DELETE FROM custom_media_scan_checkpoints WHERE account_id=$1 OR account_id=$2",[accountId,accountId+"other"]).catch(()=>undefined);
+      await pool.end();
+    }
+  },10000);
+});
