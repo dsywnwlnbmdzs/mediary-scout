@@ -1,0 +1,254 @@
+diff --git a/packages/workflow/src/pansou-provider.ts b/packages/workflow/src/pansou-provider.ts
+--- a/packages/workflow/src/pansou-provider.ts
++++ b/packages/workflow/src/pansou-provider.ts
+@@ -1,3 +1,4 @@
++import {requireServiceEndpoint,externalServicePolicyActive} from "./external-services.js";
+ import { parseGuangYaShareUrl } from "./guangya-client.js";
+ import { parseQuarkShareUrl, parseUcShareUrl } from "./quark-storage-executor.js";
+ import { parsePan123ShareUrl } from "./pan123-storage-executor.js";
+@@ -210,8 +211,10 @@
+   return new PanSouResourceProvider({ baseURL });
+ }
+ 
+-async function defaultFetchJson(url: string, init: PanSouFetchInit): Promise<unknown> {
+-  const response = await fetch(url, {
++async function defaultFetchJson(url: string, init: PanSouFetchInit): Promise<unknown> {
++  await requireServiceEndpoint(["pansou","pansouPublic"],url);
++  const response = await fetch(url, {
++    ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
+     method: init.method,
+     headers: init.headers,
+     body: init.body,
+diff --git a/packages/workflow/src/prowlarr-provider.ts b/packages/workflow/src/prowlarr-provider.ts
+--- a/packages/workflow/src/prowlarr-provider.ts
++++ b/packages/workflow/src/prowlarr-provider.ts
+@@ -1,3 +1,4 @@
++import {requireServiceEndpoint,externalServicePolicyActive} from "./external-services.js";
+ import { createHash } from "node:crypto";
+ import { fetchWithTimeout } from "./fetch-with-timeout.js";
+ import type { ResourceCandidate, ResourceSnapshot } from "./domain.js";
+@@ -131,7 +132,8 @@
+ }
+ 
+ async function defaultFetchJson(url: string, init: ProwlarrFetchInit, timeoutMs: number): Promise<unknown> {
+-  const response = await fetchWithTimeout(url, { method: init.method, headers: init.headers }, timeoutMs);
++  await requireServiceEndpoint("prowlarr",url);
++  const response = await fetchWithTimeout(url, { method: init.method, headers: init.headers, ...(externalServicePolicyActive()?{redirect:"error" as const}:{}) }, timeoutMs);
+   if (!response.ok) {
+     throw new Error(`Prowlarr search failed with HTTP ${response.status}`);
+   }
+diff --git a/packages/workflow/src/haisou-provider.ts b/packages/workflow/src/haisou-provider.ts
+--- a/packages/workflow/src/haisou-provider.ts
++++ b/packages/workflow/src/haisou-provider.ts
+@@ -1,3 +1,4 @@
++import {requireServiceEndpoint,externalServicePolicyActive} from "./external-services.js";
+ import { createHash } from "node:crypto";
+ import type { ResourceCandidate, ResourceSnapshot, ResourceType } from "./domain.js";
+ import type { ResourceProvider } from "./ports.js";
+@@ -242,10 +243,12 @@
+   url: string,
+   init: { method: "POST"; headers: Record<string, string>; body: string; timeoutMs?: number },
+ ): Promise<unknown> {
+-  const response = await fetch(url, {
+-    method: init.method,
+-    headers: init.headers,
+-    body: init.body,
++  await requireServiceEndpoint("haisou",url);
++  const response = await fetch(url, {
++    ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
++    method: init.method,
++    headers: init.headers,
++    body: init.body,
+     signal: AbortSignal.timeout(init.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+   });
+   if (!response.ok) {
+diff --git a/packages/workflow/src/jev-client.ts b/packages/workflow/src/jev-client.ts
+--- a/packages/workflow/src/jev-client.ts
++++ b/packages/workflow/src/jev-client.ts
+@@ -1,3 +1,4 @@
++import {requireServiceEndpoint,externalServicePolicyActive} from "./external-services.js";
+ // packages/workflow/src/jev-client.ts
+ import { buildJevNsfwInstruction, buildJevQuestions, JEV_MODEL, type JevJudge, type JevJudgeInput, type JevJudgeResult } from "./jev-judge.js";
+ 
+@@ -66,7 +67,9 @@
+     };
+     let response: Response;
+     try {
+-      response = await fetchImpl(baseUrl, {
++      await requireServiceEndpoint("jev",baseUrl);
++      response = await fetchImpl(baseUrl, {
++        ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
+         method: "POST",
+         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+         body: JSON.stringify(body),
+diff --git a/packages/workflow/src/agent-model.ts b/packages/workflow/src/agent-model.ts
+--- a/packages/workflow/src/agent-model.ts
++++ b/packages/workflow/src/agent-model.ts
+@@ -1,3 +1,4 @@
++import {requireServiceEndpoint,externalServicePolicyActive} from "./external-services.js";
+ import { createOpenAICompatible, type OpenAICompatibleProviderSettings } from "@ai-sdk/openai-compatible";
+ import type { LanguageModel } from "ai";
+ 
+@@ -97,7 +98,9 @@
+ 
+ function createErrorEnvelopeNormalizingFetch(baseFetch: typeof fetch = globalThis.fetch): typeof fetch {
+   return async (input, init) => {
+-    const response = await baseFetch(input, init);
++    const url=typeof input==="string"?input:input instanceof URL?input.toString():input.url;
++    await requireServiceEndpoint("llm",url);
++    const response = await baseFetch(input,externalServicePolicyActive()?{...init,redirect:"error"}:init);
+     if (!response.ok) {
+       return response;
+     }
+diff --git a/packages/workflow/src/subtitle-provider.ts b/packages/workflow/src/subtitle-provider.ts
+--- a/packages/workflow/src/subtitle-provider.ts
++++ b/packages/workflow/src/subtitle-provider.ts
+@@ -1,3 +1,4 @@
++import {externalService,requireServiceEndpoint,externalServicePolicyActive} from "./external-services.js";
+ /**
+  * assrt.net(伪射手)字幕 API 客户端。免费官方 API,零反爬。两段式:
+  *   search(keyword) → sub/search → 候选降维成 {id, title, lang}(agent 只看这些)
+@@ -60,7 +61,9 @@
+ 
+   /** Search assrt for a keyword. Returns [] on ANY miss/error (never throws). */
+   async search(keyword: string): Promise<AssrtCandidate[]> {
+-    const url = `${ASSRT_BASE_URL}/sub/search?token=${encodeURIComponent(this.token)}&q=${encodeURIComponent(keyword)}&cnt=15`;
++    const cfg=await externalService("assrt");
++    if(cfg&&!cfg.enabled)return [];
++    const url = `${cfg?.endpoint??ASSRT_BASE_URL}/sub/search?token=${encodeURIComponent(cfg?.secret??this.token)}&q=${encodeURIComponent(keyword)}&cnt=15`;
+     let body: unknown;
+     try {
+       body = await this.fetchJson(url);
+@@ -104,7 +107,9 @@
+   /** Fetch one subtitle package's downloadable files. Prefers the per-episode
+    *  filelist; falls back to the whole-package zip. [] on any miss/error. */
+   async detail(id: number): Promise<AssrtSubtitleFile[]> {
+-    const url = `${ASSRT_BASE_URL}/sub/detail?token=${encodeURIComponent(this.token)}&id=${id}`;
++    const cfg=await externalService("assrt");
++    if(cfg&&!cfg.enabled)return [];
++    const url = `${cfg?.endpoint??ASSRT_BASE_URL}/sub/detail?token=${encodeURIComponent(cfg?.secret??this.token)}&id=${id}`;
+     let body: unknown;
+     try {
+       body = await this.fetchJson(url);
+@@ -135,7 +140,8 @@
+ }
+ 
+ async function defaultAssrtFetchJson(url: string): Promise<unknown> {
+-  const response = await fetch(url, { method: "GET", signal: AbortSignal.timeout(ASSRT_FETCH_TIMEOUT_MS) });
++  await requireServiceEndpoint("assrt",url);
++  const response = await fetch(url, { method: "GET", signal: AbortSignal.timeout(ASSRT_FETCH_TIMEOUT_MS),...(externalServicePolicyActive()?{redirect:"error" as const}:{}) });
+   if (!response.ok) {
+     throw new Error(`assrt request failed with HTTP ${response.status}`);
+   }
+diff --git a/packages/workflow/src/web-search.ts b/packages/workflow/src/web-search.ts
+--- a/packages/workflow/src/web-search.ts
++++ b/packages/workflow/src/web-search.ts
+@@ -1,3 +1,4 @@
++import {externalService,requireServiceEndpoint} from "./external-services.js";
+ /**
+  * Zero-dependency web search for the two places that benefit from reading the
+  * open web instead of a metadata database:
+@@ -38,8 +39,9 @@
+   /** The user's LLM endpoint + key (Settings → AI 模型). When the endpoint is
+    *  DeepSeek's own API we use their search and their key. */
+   llmBaseURL?: string;
+-  llmApiKey?: string;
+-  /** Max seconds for one search; default 20. */
++  llmApiKey?: string;
++  parallelEndpoint?:string;
++  /** Max seconds for one search; default 20. */
+   timeoutMs?: number;
+   /** Max hits returned; default 6. */
+   limit?: number;
+@@ -71,10 +73,14 @@
+  * failure as "no web evidence", never as a hard task failure.
+  */
+ export async function webSearch(query: string, options: WebSearchOptions = {}): Promise<WebSearchHit[]> {
+-  const trimmed = query.trim();
+-  if (!trimmed) return [];
+-  const vendor = resolveWebSearchVendor(options);
+-  const fetchImpl = options.fetch ?? globalThis.fetch;
++  const trimmed = query.trim();
++  if (!trimmed) return [];
++  const cfg=await externalService("webSearch");
++  if(cfg&&!cfg.enabled)return [];
++  if(cfg)options={...options,parallelEndpoint:cfg.endpoint};
++  const vendor = cfg?"parallel":resolveWebSearchVendor(options);
++  const rawFetch=options.fetch??globalThis.fetch;
++  const fetchImpl:typeof fetch=cfg?async(input,init)=>{await requireServiceEndpoint("webSearch",typeof input==="string"?input:input instanceof URL?input.href:input.url);return rawFetch(input,{...init,redirect:"error"});}:rawFetch;
+   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+   const limit = options.limit ?? 6;
+   return vendor === "deepseek"
+@@ -134,7 +140,7 @@
+     },
+   });
+   const signal = AbortSignal.timeout(options.timeoutMs);
+-  const response = await options.fetch(PARALLEL_MCP_ENDPOINT, {
++  const response = await options.fetch(options.parallelEndpoint??PARALLEL_MCP_ENDPOINT, {
+     method: "POST",
+     headers: {
+       "Content-Type": "application/json",
+@@ -255,9 +261,13 @@
+   options: WebSearchOptions = {},
+ ): Promise<WebPage[]> {
+   const clean = urls.map((url) => url.trim()).filter(Boolean).slice(0, 3);
+-  if (clean.length === 0) return [];
+-  const vendor = resolveWebSearchVendor(options);
+-  const fetchImpl = options.fetch ?? globalThis.fetch;
++  if (clean.length === 0) return [];
++  const cfg=await externalService("webSearch");
++  if(cfg&&!cfg.enabled)return [];
++  if(cfg)options={...options,parallelEndpoint:cfg.endpoint};
++  const vendor = cfg?"parallel":resolveWebSearchVendor(options);
++  const rawFetch=options.fetch??globalThis.fetch;
++  const fetchImpl:typeof fetch=cfg?async(input,init)=>{await requireServiceEndpoint("webSearch",typeof input==="string"?input:input instanceof URL?input.href:input.url);return rawFetch(input,{...init,redirect:"error"});}:rawFetch;
+   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+   return vendor === "deepseek"
+     ? deepSeekFetchPages(clean, { ...options, fetch: fetchImpl, timeoutMs })
+@@ -273,7 +283,7 @@
+   const settled = await Promise.all(
+     urls.map(async (url): Promise<WebPage | null> => {
+       try {
+-        const response = await options.fetch(PARALLEL_MCP_ENDPOINT, {
++        const response = await options.fetch(options.parallelEndpoint??PARALLEL_MCP_ENDPOINT, {
+           method: "POST",
+           headers: {
+             "Content-Type": "application/json",
+diff --git a/apps/web/lib/pansou-probe.ts b/apps/web/lib/pansou-probe.ts
+--- a/apps/web/lib/pansou-probe.ts
++++ b/apps/web/lib/pansou-probe.ts
+@@ -1,3 +1,4 @@
++import {requireServiceEndpoint,externalServicePolicyActive} from "@media-track/workflow";
+ /**
+  * 保存自建搜索源地址时的一次性探活。用户此前只被校验 `^https?://`，于是一个
+  * 打不通的地址（或一个根本不是 PanSou 的服务）会被欣然保存，之后每一次获取
+@@ -23,7 +24,9 @@
+   // trim 后再拼:首尾空白会拼出非法请求地址。
+   const url = `${baseURL.trim().replace(/\/+$/, "")}/api/search`;
+   try {
+-    const response = await fetchImpl(url, {
++    await requireServiceEndpoint(["pansou","pansouPublic"],url);
++    const response = await fetchImpl(url, {
++      ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
+       method: "POST",
+       headers: { "Content-Type": "application/json" },
+       // 探活用一个无意义关键词：命中与否不重要，响应形状才重要。
+diff --git a/apps/web/lib/jev-probe.ts b/apps/web/lib/jev-probe.ts
+--- a/apps/web/lib/jev-probe.ts
++++ b/apps/web/lib/jev-probe.ts
+@@ -1,3 +1,4 @@
++import {requireServiceEndpoint,externalServicePolicyActive} from "@media-track/workflow";
+ /**
+  * Save-time liveness probe for the Jev prefilter (Settings → AI 模型). Mirrors
+  * pansou-probe: one real request on SAVE only, never on the settings-page poll.
+@@ -21,7 +22,9 @@
+ ): Promise<JevProbeResult> {
+   const fetchImpl = options.fetchImpl ?? fetch;
+   try {
+-    const response = await fetchImpl(config.baseUrl.trim(), {
++    await requireServiceEndpoint("jev",config.baseUrl.trim());
++    const response = await fetchImpl(config.baseUrl.trim(), {
++      ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
+       method: "POST",
+       // trim: a key pasted into a settings field carries a trailing newline and
+       // undici rejects a header value containing one (same rule as jev-client).
