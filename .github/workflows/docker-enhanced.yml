@@ -40,6 +40,7 @@ jobs:
       upstream_tag: ${{ steps.release.outputs.upstream_tag }}
       patch_sha: ${{ steps.release.outputs.patch_sha }}
       ready: ${{ steps.release.outputs.ready }}
+      channel: ${{ steps.release.outputs.channel }}
       sha: ${{ steps.release.outputs.sha }}
       is_latest: ${{ steps.release.outputs.is_latest }}
       build: ${{ steps.check.outputs.build }}
@@ -69,10 +70,16 @@ jobs:
           patch_version=$(tr -d '\r\n' < PATCH_VERSION)
           [[ "$patch_version" =~ ^[1-9][0-9]*$ ]]
           status=$(tr -d '\r\n' < PATCH_STATUS)
-          [[ "$status" == development || "$status" == release-ready ]]
           ready=false
-          [[ "$status" != release-ready ]] || ready=true
-          printf 'image=%s\ntag=%s-patch.%s\nupstream_tag=%s\nsha=%s\npatch_sha=%s\nis_latest=%s\nready=%s\n' "$image" "$tag" "$patch_version" "$tag" "$sha" "$GITHUB_SHA" "$is_latest" "$ready" >> "$GITHUB_OUTPUT"
+          channel=enhanced
+          suffix=
+          case "$status" in
+            development) ;;
+            preview-ready) ready=true; channel=enhanced-preview; suffix=-preview ;;
+            release-ready) ready=true ;;
+            *) echo "Invalid PATCH_STATUS" >&2; exit 1 ;;
+          esac
+          printf 'image=%s\ntag=%s-patch.%s%s\nupstream_tag=%s\nsha=%s\npatch_sha=%s\nis_latest=%s\nready=%s\nchannel=%s\n' "$image" "$tag" "$patch_version" "$suffix" "$tag" "$sha" "$GITHUB_SHA" "$is_latest" "$ready" "$channel" >> "$GITHUB_OUTPUT"
           printf 'Building official %s (%s)\n' "$tag" "$sha"
       - uses: docker/login-action@v3
         with:
@@ -108,7 +115,7 @@ jobs:
 
   build:
     needs: [resolve, validate]
-    if: always() && needs.resolve.result == 'success' && needs.resolve.outputs.build == 'true' && (needs.validate.result == 'success' || needs.validate.result == 'skipped')
+    if: always() && needs.resolve.result == 'success' && needs.resolve.outputs.build == 'true' && ((needs.resolve.outputs.ready == 'true' && needs.validate.result == 'success') || (needs.resolve.outputs.ready != 'true' && needs.validate.result == 'skipped'))
     strategy:
       fail-fast: false
       matrix:
@@ -206,6 +213,12 @@ jobs:
           done
           [[ "$ready" == true ]]
           [[ "$(docker exec smoke-web cat /app/BUILD_COMMIT)" == "$EXPECTED_SHA" ]]
+          # Exercise the extension's live Settings render and database schema.
+          # No cloud credentials or media are needed for this clean-install smoke test.
+          curl -fsS --max-time 60 http://127.0.0.1:33000/settings -o /tmp/enhanced-settings.html
+          grep -Fq '自有媒体库' /tmp/enhanced-settings.html
+          grep -Fq '请先绑定115或夸克网盘' /tmp/enhanced-settings.html
+          [[ "$(docker exec smoke-db psql -U mediatrack -d mediatrack -tAc "SELECT to_regclass('public.custom_media_library_snapshots') IS NOT NULL AND to_regclass('public.custom_media_scan_jobs') IS NOT NULL AND to_regclass('public.custom_media_scan_config') IS NOT NULL")" == t ]]
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -225,8 +238,8 @@ jobs:
           docker push "$staging"
 
   publish:
-    needs: [resolve, build]
-    if: needs.resolve.outputs.ready == 'true' && needs.resolve.outputs.build == 'true' && needs.build.result == 'success'
+    needs: [resolve, validate, build]
+    if: needs.resolve.outputs.ready == 'true' && needs.resolve.outputs.build == 'true' && needs.validate.result == 'success' && needs.build.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -245,6 +258,7 @@ jobs:
           SHA: ${{ needs.resolve.outputs.sha }}
           IS_LATEST: ${{ needs.resolve.outputs.is_latest }}
           UPSTREAM_TAG: ${{ needs.resolve.outputs.upstream_tag }}
+          CHANNEL: ${{ needs.resolve.outputs.channel }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -258,6 +272,7 @@ jobs:
           docker buildx imagetools inspect --raw "$IMAGE:$TAG" | jq -e \
             '([.manifests[] | select(.platform.os == "linux") | .platform.architecture] | unique) == ["amd64","arm64"]'
           if [[ "$IS_LATEST" == true ]] && [[ "$(gh api repos/fancydirty/mediary-scout/releases/latest --jq .tag_name)" == "$UPSTREAM_TAG" ]]; then
-            docker buildx imagetools create -t "$IMAGE:enhanced" "$IMAGE:$TAG"
+            [[ "$CHANNEL" == enhanced || "$CHANNEL" == enhanced-preview ]]
+            docker buildx imagetools create -t "$IMAGE:$CHANNEL" "$IMAGE:$TAG"
           fi
           printf 'Published `%s:%s` for amd64 and arm64.\n' "$IMAGE" "$TAG" >> "$GITHUB_STEP_SUMMARY"
