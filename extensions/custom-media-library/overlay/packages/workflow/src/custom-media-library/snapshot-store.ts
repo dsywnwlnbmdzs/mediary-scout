@@ -3,8 +3,13 @@ import type { CustomLibraryRoot, CustomLibrarySnapshot } from "./scanner.js";
 
 /** Own table only. No mutations to native acquisition or tracking records. */
 export class CustomMediaSnapshotStore {
+  private schemaReady: Promise<void> | undefined;
   constructor(private readonly pool: Pool) {}
   async ensureSchema(): Promise<void> {
+    this.schemaReady ??= this.initSchema().catch(error => { this.schemaReady = undefined; throw error; });
+    await this.schemaReady;
+  }
+  private async initSchema(): Promise<void> {
     await this.pool.query(
       "CREATE TABLE IF NOT EXISTS custom_media_library_snapshots (" +
       "account_id text NOT NULL, storage_id text NOT NULL, directory_id text NOT NULL, " +

@@ -7,10 +7,6 @@ on:
         description: 'Official upstream release tag; blank = latest stable'
         type: string
         required: false
-      rebuild:
-        description: 'Rebuild an existing image'
-        type: boolean
-        default: false
   schedule:
     - cron: '43 3 * * *'
   push:
@@ -88,8 +84,6 @@ jobs:
           IMAGE: ${{ steps.release.outputs.image }}
           TAG: ${{ steps.release.outputs.tag }}
           IS_LATEST: ${{ steps.release.outputs.is_latest }}
-          FORCE: ${{ inputs.rebuild }}
-          EVENT: ${{ github.event_name }}
           READY: ${{ steps.release.outputs.ready }}
         shell: bash
         run: |
@@ -143,6 +137,7 @@ jobs:
           npm ci
           npm run build:workflow
           npx vitest run packages/workflow/tests/custom-media-library.test.ts
+          if [ "${{ needs.resolve.outputs.ready }}" = true ]; then npm test; fi
       - uses: docker/setup-buildx-action@v3
       - name: Build native image for smoke testing
         uses: docker/build-push-action@v6

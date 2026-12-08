@@ -1,0 +1,96 @@
+import type { MediaTitle } from "../domain.js";
+import type { CustomLibrarySnapshot, CustomMediaFile } from "./scanner.js";
+import { matchCustomMediaFile, type CustomMediaMatchCandidate, type CustomMediaMatch } from "./matcher.js";
+
+export interface CustomTitleDetails {
+  title: MediaTitle;
+  seasons: Array<{seasonNumber:number;totalEpisodes:number;latestAiredEpisode:number}>;
+}
+export interface CustomMetadataReader {
+  search(query: string): Promise<CustomMediaMatchCandidate[]>;
+  lookup(kind: "movie" | "tv", tmdbId: number): Promise<CustomTitleDetails>;
+}
+type PendingReason = Extract<CustomMediaMatch,{status:"pending"}>["reason"] |
+  "metadata_unavailable" | "episode_not_in_metadata";
+export type CustomMediaResolution =
+  | {fileId:string;status:"matched";details:CustomTitleDetails}
+  | {fileId:string;status:"pending";reason:PendingReason};
+
+function identityMatches(a:CustomMediaFile,b:CustomMediaFile):boolean {
+  return a.fileId===b.fileId && a.path===b.path && a.titleHint===b.titleHint &&
+    a.yearHint===b.yearHint && a.tmdbIdHint===b.tmdbIdHint &&
+    a.seasonNumber===b.seasonNumber && a.episodeNumber===b.episodeNumber;
+}
+
+/** Metadata lookup is sequential, memoized per title, and never invents IDs.
+ * Reuse unchanged previously matched files to avoid re-querying thousands of titles
+ * on every scan. Pending entries are retried; a temporary metadata outage does not
+ * turn unchanged matched files into pending files. */
+export async function resolveCustomLibrarySnapshot(input:{
+  snapshot:CustomLibrarySnapshot;
+  reader:CustomMetadataReader;
+  prior?:CustomLibrarySnapshot|null;
+  signal?:AbortSignal;
+  onProgress?:(done:number,total:number)=>Promise<void>|void;
+}):Promise<CustomLibrarySnapshot> {
+  const {snapshot}=input;
+  const kind=snapshot.root.mediaType==="movie"?"movie":"tv";
+  const sameRoot=input.prior?.root.accountId===snapshot.root.accountId &&
+    input.prior.root.storageId===snapshot.root.storageId &&
+    input.prior.root.directoryId===snapshot.root.directoryId &&
+    input.prior.root.mediaType===snapshot.root.mediaType;
+  const oldFiles=new Map((sameRoot?input.prior?.files??[]:[]).map(f=>[f.fileId,f]));
+  const oldResults=new Map((sameRoot?input.prior?.resolutions??[]:[]).map(r=>[r.fileId,r]));
+  const searchMemo=new Map<string,Promise<CustomMediaMatchCandidate[]>>();
+  const detailMemo=new Map<number,Promise<CustomTitleDetails>>();
+  const lookup=(id:number)=>{
+    let pending=detailMemo.get(id);
+    if(!pending) { pending=input.reader.lookup(kind,id);detailMemo.set(id,pending); }
+    return pending;
+  };
+  const result:CustomMediaResolution[]=[];
+  for(const file of snapshot.files) {
+    input.signal?.throwIfAborted();
+    const old=oldFiles.get(file.fileId),oldResolution=oldResults.get(file.fileId);
+    if(old && oldResolution?.status==="matched" && identityMatches(old,file)) {
+      result.push(oldResolution);
+    } else if(kind==="tv" && (file.seasonNumber===null || file.episodeNumber===null)) {
+      result.push({fileId:file.fileId,status:"pending",reason:"unknown_episode"});
+    } else {
+      try {
+        let candidates:CustomMediaMatchCandidate[];
+        if(file.tmdbIdHint!==null) {
+          const verified=await lookup(file.tmdbIdHint);
+          candidates=[{tmdbId:verified.title.tmdbId,mediaType:verified.title.type==="movie"?"movie":"tv",
+            title:verified.title.title,originalTitle:verified.title.originalTitle,year:verified.title.year}];
+        } else {
+          let pending=searchMemo.get(file.titleHint);
+          if(!pending) { pending=input.reader.search(file.titleHint);searchMemo.set(file.titleHint,pending); }
+          candidates=await pending;
+        }
+        const match=matchCustomMediaFile(file,snapshot.root.mediaType,candidates);
+        if(match.status==="pending") {
+          result.push({fileId:file.fileId,status:"pending",reason:match.reason});
+        } else {
+          const details=await lookup(match.tmdbId);
+          if(details.title.tmdbId!==match.tmdbId || (details.title.type==="movie"?"movie":"tv")!==kind) {
+            result.push({fileId:file.fileId,status:"pending",reason:"unverified_id"});
+          } else if(kind==="tv" && !details.seasons.some(s=>s.seasonNumber===file.seasonNumber &&
+            file.episodeNumber!==null && file.episodeNumber<=s.totalEpisodes)) {
+            result.push({fileId:file.fileId,status:"pending",reason:"episode_not_in_metadata"});
+          } else {
+            result.push({fileId:file.fileId,status:"matched",details});
+          }
+        }
+      } catch {
+        input.signal?.throwIfAborted();
+        result.push({fileId:file.fileId,status:"pending",reason:"metadata_unavailable"});
+      }
+    }
+    if(result.length%25===0 || result.length===snapshot.files.length) {
+      await input.onProgress?.(result.length,snapshot.files.length);
+    }
+  }
+  input.signal?.throwIfAborted();
+  return {...snapshot,resolutions:result};
+}

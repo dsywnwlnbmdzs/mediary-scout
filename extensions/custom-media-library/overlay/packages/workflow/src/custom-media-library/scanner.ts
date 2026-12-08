@@ -1,5 +1,6 @@
 import type { MediaType, PackageTreeFile } from "../domain.js";
 import type { StorageExecutor } from "../ports.js";
+import type { CustomMediaResolution } from "./resolve.js";
 
 export type CustomMediaReader = Pick<StorageExecutor, "listChildDirectories" | "listTree">;
 export interface CustomLibraryRoot {
@@ -27,6 +28,7 @@ export interface CustomLibrarySnapshot {
   scannedAt: string;
   directories: number;
   files: CustomMediaFile[];
+  resolutions?: CustomMediaResolution[];
 }
 
 const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|mts|mpg|mpeg|wmv|webm|flv|rmvb|vob|iso)$/i;

@@ -1,0 +1,27 @@
+diff --git a/apps/web/app/settings/page.tsx b/apps/web/app/settings/page.tsx
+--- a/apps/web/app/settings/page.tsx
++++ b/apps/web/app/settings/page.tsx
+@@ -12,5 +12,6 @@
+ import { PushNotificationForm } from "../../components/push-notification-form";
+ import { MediaServerRefreshForm } from "../../components/media-server-refresh-form";
+ import { VirtualEmbyPanel } from "../../components/virtual-emby-panel";
++import { CustomMediaSection } from "../../components/custom-media-library/section";
+ import { getVirtualEmbyBackfillStatus } from "../../lib/virtual-emby-backfill-runner";
+ import { PreferredLanguageForm } from "../../components/preferred-language-form";
+@@ -146,11 +147,16 @@
+             <Suspense fallback={<div className="skeleton skeleton-heading" />}>
+             <SettingsTabs
+               drives={
++                <>
+                 <Suspense fallback={<div className="skeleton skeleton-heading" />}>
+                   <Pan115Section />
+                 </Suspense>
++                <Suspense fallback={null}>
++                  <CustomMediaSection />
++                </Suspense>
++                </>
+               }
+               services={
+                 <>
+                   <Suspense fallback={<div className="skeleton skeleton-heading" />}>
+                     <LlmConfigSection />

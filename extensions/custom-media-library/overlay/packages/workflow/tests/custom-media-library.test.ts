@@ -74,3 +74,22 @@ describe("conservative matching", () => {
     expect(matchCustomMediaFile({...file,tmdbIdHint:42},"movie",[candidate])).toMatchObject({status:"matched"});
   });
 });
+
+import { resolveCustomLibrarySnapshot, type CustomTitleDetails } from "../src/custom-media-library/resolve.js";
+describe("metadata resolution", () => {
+  const details:CustomTitleDetails={title:{id:"tmdb_movie_42",tmdbId:42,type:"movie",title:"Example",originalTitle:"Example",year:2024,aliases:[]},seasons:[]};
+  it("retains all versions but fetches metadata once, and skips unchanged matches on next scan",async()=>{
+    const snapshot=await scanCustomLibrary({reader:reader(),root,nativeDirectoryIds:[]});
+    const metadata={lookup:vi.fn(async()=>details),search:vi.fn(async()=>[])};
+    const resolved=await resolveCustomLibrarySnapshot({snapshot,reader:metadata});
+    expect(resolved.resolutions?.map(r=>r.status)).toEqual(["matched","matched"]);
+    expect(metadata.lookup).toHaveBeenCalledTimes(1);
+    await resolveCustomLibrarySnapshot({snapshot,reader:metadata,prior:resolved});
+    expect(metadata.lookup).toHaveBeenCalledTimes(1);
+  });
+  it("retains unknown metadata as pending rather than fabricating a title",async()=>{
+    const snapshot=await scanCustomLibrary({reader:reader(),root,nativeDirectoryIds:[]});
+    const result=await resolveCustomLibrarySnapshot({snapshot,reader:{lookup:async()=>{throw Error("unavailable");},search:async()=>[]}});
+    expect(result.resolutions?.every(r=>r.status==="pending" && r.reason==="metadata_unavailable")).toBe(true);
+  });
+});
