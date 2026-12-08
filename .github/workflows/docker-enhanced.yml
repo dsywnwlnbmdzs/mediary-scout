@@ -1,0 +1,260 @@
+name: Validate and build enhanced Docker images
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Official upstream release tag; blank = latest stable'
+        type: string
+        required: false
+      rebuild:
+        description: 'Rebuild an existing image'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '43 3 * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/docker-enhanced.yml'
+      - 'extensions/**'
+      - 'patches/**'
+      - 'scripts/apply-patches.sh'
+      - 'PATCH_VERSION'
+      - 'PATCH_STATUS'
+      - 'compose.enhanced.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mediary-enhanced-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      image: ${{ steps.release.outputs.image }}
+      tag: ${{ steps.release.outputs.tag }}
+      upstream_tag: ${{ steps.release.outputs.upstream_tag }}
+      patch_sha: ${{ steps.release.outputs.patch_sha }}
+      ready: ${{ steps.release.outputs.ready }}
+      sha: ${{ steps.release.outputs.sha }}
+      is_latest: ${{ steps.release.outputs.is_latest }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve official stable release and commit
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.upstream_tag }}
+          OWNER: ${{ github.repository_owner }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          upstream=fancydirty/mediary-scout
+          latest=$(gh api "repos/$upstream/releases/latest" --jq .tag_name)
+          tag=${REQUESTED_TAG:-$latest}
+          [[ "$tag" =~ ^v[0-9]+(\.[0-9]+){2,3}([.-][a-zA-Z0-9]+)*$ ]]
+          gh api "repos/$upstream/releases/tags/$tag" | jq -e '.draft == false and .prerelease == false' >/dev/null
+          sha=$(gh api "repos/$upstream/commits/$tag" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          image="ghcr.io/${OWNER,,}/mediary-scout"
+          is_latest=false
+          [[ "$tag" != "$latest" ]] || is_latest=true
+          patch_version=$(tr -d '\r\n' < PATCH_VERSION)
+          [[ "$patch_version" =~ ^[1-9][0-9]*$ ]]
+          status=$(tr -d '\r\n' < PATCH_STATUS)
+          [[ "$status" == development || "$status" == release-ready ]]
+          ready=false
+          [[ "$status" != release-ready ]] || ready=true
+          printf 'image=%s\ntag=%s-patch.%s\nupstream_tag=%s\nsha=%s\npatch_sha=%s\nis_latest=%s\nready=%s\n' "$image" "$tag" "$patch_version" "$tag" "$sha" "$GITHUB_SHA" "$is_latest" "$ready" >> "$GITHUB_OUTPUT"
+          printf 'Building official %s (%s)\n' "$tag" "$sha"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Determine whether a new immutable enhanced tag is needed
+        id: check
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          TAG: ${{ steps.release.outputs.tag }}
+          IS_LATEST: ${{ steps.release.outputs.is_latest }}
+          FORCE: ${{ inputs.rebuild }}
+          EVENT: ${{ github.event_name }}
+          READY: ${{ steps.release.outputs.ready }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          build=true
+          if [[ "$READY" == true ]]; then
+            if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+              echo "Fixed enhanced tag already exists; bump PATCH_VERSION to publish changes."
+              build=false
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout extension revision
+        uses: actions/checkout@v4
+        with:
+          path: extension
+          persist-credentials: false
+      - name: Checkout exact upstream release commit
+        uses: actions/checkout@v4
+        with:
+          repository: fancydirty/mediary-scout
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: upstream
+          persist-credentials: false
+      - name: Apply extension and fail on patch conflicts
+        run: bash extension/scripts/apply-patches.sh upstream
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile workflow and run extension tests
+        working-directory: upstream
+        run: |
+          npm ci
+          npm run build:workflow
+          npx vitest run packages/workflow/tests/custom-media-library.test.ts
+      - uses: docker/setup-buildx-action@v3
+      - name: Build native image for smoke testing
+        uses: docker/build-push-action@v6
+        with:
+          context: upstream
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: mediary-scout-smoke:local
+          build-args: |
+            GIT_SHA=${{ needs.resolve.outputs.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.resolve.outputs.sha }}
+            org.opencontainers.image.version=${{ needs.resolve.outputs.tag }}
+            org.opencontainers.image.patch.revision=${{ needs.resolve.outputs.patch_sha }}
+            org.opencontainers.image.upstream=https://github.com/fancydirty/mediary-scout
+          cache-from: type=gha,scope=mediary-enhanced-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=mediary-enhanced-${{ matrix.arch }}
+      - name: Verify actual database-backed health endpoint
+        env:
+          EXPECTED_SHA: ${{ needs.resolve.outputs.sha }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cleanup() {
+            docker logs --tail 100 smoke-web 2>/dev/null || true
+            docker rm -f smoke-web smoke-db >/dev/null 2>&1 || true
+            docker network rm mediary-smoke >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker network create mediary-smoke
+          docker run -d --name smoke-db --network mediary-smoke \
+            -e POSTGRES_DB=mediatrack -e POSTGRES_USER=mediatrack \
+            -e POSTGRES_PASSWORD=smoke-only postgres:16-alpine
+          for n in $(seq 1 60); do
+            if docker exec smoke-db pg_isready -U mediatrack -d mediatrack; then break; fi
+            sleep 2
+          done
+          docker exec smoke-db pg_isready -U mediatrack -d mediatrack
+          docker run -d --name smoke-web --network mediary-smoke \
+            -p 127.0.0.1:33000:3000 \
+            -e MEDIA_TRACK_POSTGRES_URL=postgres://mediatrack:smoke-only@smoke-db:5432/mediatrack \
+            -e MEDIA_TRACK_SEARCH_PROVIDER=tmdb \
+            -e MEDIA_TRACK_WORKFLOW_ADAPTER=pansou \
+            -e MEDIA_TRACK_STORAGE_ADAPTER=115 \
+            -e MEDIA_TRACK_AGENT_ADAPTER=vercel-ai \
+            -e MEDIA_TRACK_DEMO_SEED=0 \
+            -e MEDIA_TRACK_DATA_DIR=/app/data \
+            -e PANSOU_BASE_URL=http://pansou \
+            mediary-scout-smoke:local
+          ready=false
+          for n in $(seq 1 90); do
+            if curl -fsS --max-time 5 http://127.0.0.1:33000/api/health | jq -e '.status == "ok"'; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          [[ "$ready" == true ]]
+          [[ "$(docker exec smoke-web cat /app/BUILD_COMMIT)" == "$EXPECTED_SHA" ]]
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Push tested architecture image
+        if: needs.resolve.outputs.ready == 'true'
+        env:
+          IMAGE: ${{ needs.resolve.outputs.image }}
+          ARCH: ${{ matrix.arch }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          staging="$IMAGE:enhanced-build-$GITHUB_RUN_ID-$SHA-$ARCH"
+          docker tag mediary-scout-smoke:local "$staging"
+          docker push "$staging"
+
+  publish:
+    needs: [resolve, build]
+    if: needs.resolve.outputs.ready == 'true' && needs.resolve.outputs.build == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish multi-platform enhanced version after both tests pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.resolve.outputs.image }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          IS_LATEST: ${{ needs.resolve.outputs.is_latest }}
+          UPSTREAM_TAG: ${{ needs.resolve.outputs.upstream_tag }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          amd64="$IMAGE:enhanced-build-$GITHUB_RUN_ID-$SHA-amd64"
+          arm64="$IMAGE:enhanced-build-$GITHUB_RUN_ID-$SHA-arm64"
+          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "Refusing to overwrite existing fixed tag" >&2
+            exit 1
+          fi
+          docker buildx imagetools create -t "$IMAGE:$TAG" "$amd64" "$arm64"
+          docker buildx imagetools inspect --raw "$IMAGE:$TAG" | jq -e \
+            '([.manifests[] | select(.platform.os == "linux") | .platform.architecture] | unique) == ["amd64","arm64"]'
+          if [[ "$IS_LATEST" == true ]] && [[ "$(gh api repos/fancydirty/mediary-scout/releases/latest --jq .tag_name)" == "$UPSTREAM_TAG" ]]; then
+            docker buildx imagetools create -t "$IMAGE:enhanced" "$IMAGE:$TAG"
+          fi
+          printf 'Published `%s:%s` for amd64 and arm64.\n' "$IMAGE" "$TAG" >> "$GITHUB_STEP_SUMMARY"

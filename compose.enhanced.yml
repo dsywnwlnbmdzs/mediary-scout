@@ -1,0 +1,5 @@
+services:
+  web:
+    image: ${MEDIARY_IMAGE:-ghcr.io/dsywnwlnbmdzs/mediary-scout}:${MEDIARY_ENHANCED_TAG:-enhanced}
+    build: !reset null
+    pull_policy: missing
