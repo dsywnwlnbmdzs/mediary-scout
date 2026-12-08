@@ -122,3 +122,39 @@ describe("Independent unrecognized media",()=>{
     expect((await native.listTrackedSeasonStates({accountId:account,connectedStorageId:null})).map(s=>s.season.id)).toEqual(["native-season"]);
   });
 });
+
+
+import {externalServiceDefault,installExternalServiceReader,uninstallExternalServiceReaderForTests,installExternalProxyTransport,uninstallExternalProxyTransportForTests} from "../src/external-services.js";
+describe("Optional service proxy isolation from cloud playback",()=>{
+  it("preserves exact 115 redirect and Quark LAN proxy even with an unavailable optional proxy",async()=>{
+    const {repository,req,snapshots}=await fixture();
+    const local={...file("local115","dir1",5000),path:"其他/clip.mkv",name:"clip.mkv"};
+    snapshots[0]!.files.push(local);
+    const readProxy=vi.fn(async()=>({endpoint:"http://127.0.0.1:1",username:"",password:""}));
+    const transport=vi.fn(async()=>{throw Error("optional proxy unavailable");});
+    const readPolicy=vi.fn(async(id:Parameters<typeof externalServiceDefault>[0])=>({...externalServiceDefault(id),enabled:true,useProxy:true}));
+    installExternalServiceReader(readPolicy);
+    installExternalProxyTransport(readProxy,transport);
+    try{
+      const url="https://media.example.test/file?token=opaque%2Bvalue%2F%3D";
+      const link115={url,headers:{},supportsRedirect:true};
+      const linkQuark={url:"https://quark.example.test/file",headers:{Cookie:"test-only",Referer:"https://pan.quark.cn/"},supportsRedirect:false};
+      const resolve=vi.fn(async({fileId}:{fileId:string})=>fileId==="f3"?linkQuark:link115);
+      const ctx={repository,resolveDownloadLink:resolve};
+      for(const [item,source] of [["mov_42",encodeEmbyMediaSourceId("s115","native-file")],["mov_42",encodeEmbyMediaSourceId("s115","f1")],[localMediaId(account,"s115",local.fileId),encodeEmbyMediaSourceId("s115",local.fileId)]] as const){
+        for(const allowProxyStreams of [false,true]){
+          expect(await handleVirtualEmbyRequest(req("Videos/"+item+"/stream",undefined,{MediaSourceId:source}),{...ctx,allowProxyStreams})).toMatchObject({kind:"redirect",status:302,location:url,headers:{"Cache-Control":"no-store"}});
+        }
+      }
+      expect(await handleVirtualEmbyRequest(req("Videos/mov_42/stream",undefined,{MediaSourceId:encodeEmbyMediaSourceId("sq","f3")}),{...ctx,allowProxyStreams:true})).toMatchObject({kind:"proxy",fileId:"f3",link:linkQuark});
+      const remote=await handleVirtualEmbyRequest(req("Items/mov_42/PlaybackInfo"),{...ctx,allowProxyStreams:false});
+      if(remote.kind!=="json")throw Error("expected JSON");
+      expect((remote.body as {MediaSources:{Id:string}[]}).MediaSources.some(s=>s.Id===encodeEmbyMediaSourceId("sq","f3"))).toBe(false);
+      expect(readPolicy).not.toHaveBeenCalled();
+      expect(readProxy).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+    }finally{
+      uninstallExternalProxyTransportForTests();uninstallExternalServiceReaderForTests();
+    }
+  });
+});

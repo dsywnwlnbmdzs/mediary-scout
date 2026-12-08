@@ -14,7 +14,7 @@ export async function ExternalServicesSection(){
     <p className="panel-note">所有可选外部服务默认关闭，管理员逐项授权。保存地址与恢复作者默认值均不进行联网测试。改变地址会清除旧凭据，恢复默认会同时关闭该服务。已绑定网盘的扫描和播放不受这些开关限制。</p>
     <form key={"proxy:"+JSON.stringify(proxy)} action={saveExternalProxyAction} className="panel" style={{marginTop:12,padding:16,display:"grid",gap:9}}>
       <strong>通用代理服务器</strong>
-      <p className="panel-note">HTTP / HTTPS 正向代理，仅供勾选「通过代理访问」的服务使用。留空表示未配置，代理不可用时不会回退直连。</p>
+      <p className="panel-note">HTTP / HTTPS 正向代理，仅供勾选「通过代理访问」的服务使用。留空表示未配置，代理不可用时不会回退直连。不影响115的302跳转、夸克局域网播放或网盘文件访问。</p>
       <label>代理服务器地址<input name="endpoint" type="url" defaultValue={proxy.endpoint} placeholder="http://192.168.1.1:7890" style={{width:"100%"}}/></label>
       <label>用户名（可选）<input name="username" autoComplete="off" defaultValue={proxy.username} style={{width:"100%"}}/></label>
       <label>密码（可选）<input name="password" type="password" autoComplete="new-password" placeholder={proxy.passwordSet?"已保存，留空保留":"无需认证可留空"} style={{width:"100%"}}/></label>
