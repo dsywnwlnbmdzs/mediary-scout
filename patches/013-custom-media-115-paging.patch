@@ -1,0 +1,37 @@
+diff --git a/packages/workflow/src/storage-115-executor.ts b/packages/workflow/src/storage-115-executor.ts
+--- a/packages/workflow/src/storage-115-executor.ts
++++ b/packages/workflow/src/storage-115-executor.ts
+@@ -128,7 +128,8 @@
+ 
+ export interface Pan115StorageApi {
+   createFolder(input: { name: string; parentId: string }): Promise<string>;
+-  listItems(input: { directoryId: string }): Promise<Pan115Item[]>;
++  listItems(input: { directoryId: string }): Promise<Pan115Item[]>;
++  listItemsComplete?(input: {directoryId:string}):Promise<Pan115Item[]>;
+   getDirectoryInfo(input: { directoryId: string }): Promise<Pan115DirectoryInfo | null>;
+   receiveShare(input: {
+     shareCode: string;
+@@ -1102,7 +1103,22 @@
+     return results;
+   }
+ 
+-  async listChildDirectories(directoryId: string): Promise<Array<{ id: string; name: string }>> {
++  /** Separate strict read path: the acquisition listing semantics stay unchanged. */
++  async listCustomMediaDirectory(directoryId:string):Promise<{files:PackageTreeFile[];directories:Array<{id:string;name:string}>}> {
++    if(!this.api.listItemsComplete)throw Error("CUSTOM_MEDIA_COMPLETE_LIST_UNSUPPORTED");
++    const items=await this.callApi("listItems",()=>this.api.listItemsComplete!({directoryId}));
++    const files:PackageTreeFile[]=[],directories:Array<{id:string;name:string}>=[];
++    for(const item of items) {
++      const id=isDirectory(item)?directoryIdFromItem(item):fileIdFromItem(item);
++      const name=itemName(item);
++      if(!id||!name)throw Error("CUSTOM_MEDIA_INVALID_115_ENTRY");
++      if(isDirectory(item))directories.push({id,name});
++      else files.push({path:name,providerFileId:id,sizeBytes:numberValue(item.size??item.s)});
++    }
++    return {files,directories};
++  }
++
++  async listChildDirectories(directoryId: string): Promise<Array<{ id: string; name: string }>> {
+     // ONE non-recursive /files listing of the immediate children — safe on the
+     // account root/parent dirs (no recursive fan-out, so not subject to the
+     // assertSafeRecursiveListTarget guard). Used by find-or-create provisioning.

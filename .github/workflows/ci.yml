@@ -3,6 +3,17 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_call:
+    inputs:
+      upstream_sha:
+        type: string
+        required: true
+      patch_sha:
+        type: string
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
   build-and-test:
@@ -18,7 +29,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U mediatrack"
+          --health-cmd "pg_isready -U mediatrack -d media_track"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -31,19 +42,54 @@ jobs:
       MEDIA_TRACK_CI_REQUIRE_POSTGRES: "1"
 
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout extension revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.patch_sha || github.sha }}
+          persist-credentials: false
+      - name: Resolve upstream release
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SHA: ${{ inputs.upstream_sha }}
+        run: |
+          set -Eeuo pipefail
+          sha=$REQUESTED_SHA
+          if [[ -z "$sha" ]]; then
+            tag=$(gh api repos/fancydirty/mediary-scout/releases/latest --jq .tag_name)
+            sha=$(gh api "repos/fancydirty/mediary-scout/commits/$tag" --jq .sha)
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Checkout official upstream
+        uses: actions/checkout@v7
+        with:
+          repository: fancydirty/mediary-scout
+          ref: ${{ steps.upstream.outputs.sha }}
+          path: upstream
+          persist-credentials: false
+      - run: bash scripts/apply-patches.sh upstream
       - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: upstream/package-lock.json
       - run: npm ci
+        working-directory: upstream
       - run: npm run build:workflow
+        working-directory: upstream
       - run: npm run lint
+        working-directory: upstream
       - run: npm run typecheck
+        working-directory: upstream
       - run: npx tsc -p apps/web/tsconfig.json --noEmit
+        working-directory: upstream
       - run: npx tsc -p apps/desktop/tsconfig.json --noEmit
+        working-directory: upstream
       - run: npx tsc -p workers/tmdb-proxy/tsconfig.json --noEmit
+        working-directory: upstream
       - run: npx tsc -p workers/scout-connect/tsconfig.json --noEmit
+        working-directory: upstream
       # Production build with NO database — mirrors `docker compose build` (no .env
       # at image-build time). cacheComponents prerenders pages at build; any server
       # component that reads the DB outside a connection()/cookies()/searchParams
@@ -51,13 +97,17 @@ jobs:
       # self-hoster's `docker compose up`. (next.config reads .env with `??=`, so a
       # set-but-empty value is NOT overridden → the real no-DB build condition.)
       - run: npm run build:web
+        working-directory: upstream
         env:
           MEDIA_TRACK_POSTGRES_URL: ""
       - run: npx vitest run --exclude '**/*.pg.test.ts'
+        working-directory: upstream
       # The PG integration files share MEDIA_TRACK_POSTGRES_URL and each performs
       # schema/init + cleanup. Run those files serially to prevent test-only DDL/DML
       # deadlocks while still proving every PG suite actually executes in CI.
       - run: npx vitest run --no-file-parallelism packages/workflow/tests/*.pg.test.ts
+        working-directory: upstream
       # MEDIA_TRACK_CI_REQUIRE_POSTGRES=1 makes the contract hard-fail if it cannot
       # reach/provision Postgres (vitest alone exits 0 on pure describe.skip).
       - run: npx vitest run packages/workflow/tests/repository-contract-postgres.test.ts packages/workflow/src/postgres-schema-init.test.ts
+        working-directory: upstream

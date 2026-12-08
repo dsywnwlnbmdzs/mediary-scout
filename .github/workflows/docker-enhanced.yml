@@ -13,6 +13,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/docker-enhanced.yml'
+      - '.github/workflows/ci.yml'
       - 'extensions/**'
       - 'patches/**'
       - 'scripts/apply-patches.sh'
@@ -97,9 +98,17 @@ jobs:
           fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
-  build:
+  validate:
     needs: resolve
-    if: needs.resolve.outputs.build == 'true'
+    if: needs.resolve.outputs.ready == 'true' && needs.resolve.outputs.build == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      upstream_sha: ${{ needs.resolve.outputs.sha }}
+      patch_sha: ${{ needs.resolve.outputs.patch_sha }}
+
+  build:
+    needs: [resolve, validate]
+    if: always() && needs.resolve.result == 'success' && needs.resolve.outputs.build == 'true' && (needs.validate.result == 'success' || needs.validate.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
@@ -136,8 +145,7 @@ jobs:
         run: |
           npm ci
           npm run build:workflow
-          npx vitest run packages/workflow/tests/custom-media-library.test.ts packages/workflow/tests/custom-media-library-catalog.test.ts
-          if [ "${{ needs.resolve.outputs.ready }}" = true ]; then npm test; fi
+          npx vitest run packages/workflow/tests/custom-media-library.test.ts packages/workflow/tests/custom-media-library-catalog.test.ts packages/workflow/tests/custom-media-library-paging.test.ts
       - uses: docker/setup-buildx-action@v3
       - name: Build native image for smoke testing
         uses: docker/build-push-action@v6

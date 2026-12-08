@@ -1,0 +1,24 @@
+diff --git a/packages/workflow/src/quark-storage-executor.ts b/packages/workflow/src/quark-storage-executor.ts
+--- a/packages/workflow/src/quark-storage-executor.ts
++++ b/packages/workflow/src/quark-storage-executor.ts
+@@ -348,7 +348,19 @@
+     return results;
+   }
+ 
+-  async listChildDirectories(directoryId: string): Promise<Array<{ id: string; name: string }>> {
++  async listCustomMediaDirectory(directoryId:string):Promise<{files:PackageTreeFile[];directories:Array<{id:string;name:string}>}> {
++    const items=await this.client.listItemsComplete({directoryId});
++    const files:PackageTreeFile[]=[],directories:Array<{id:string;name:string}>=[];
++    for(const item of items) {
++      const id=idOf(item),name=nameOf(item);
++      if(!id||!name)throw Error("CUSTOM_MEDIA_INVALID_QUARK_ENTRY");
++      if(isDirectory(item))directories.push({id,name});
++      else files.push({path:name,providerFileId:id,sizeBytes:sizeOf(item)});
++    }
++    return {files,directories};
++  }
++
++  async listChildDirectories(directoryId: string): Promise<Array<{ id: string; name: string }>> {
+     const items = await this.client.listItems({ directoryId });
+     const dirs: Array<{ id: string; name: string }> = [];
+     for (const item of items) {

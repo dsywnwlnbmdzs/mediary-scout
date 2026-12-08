@@ -18,13 +18,13 @@ export class CustomMediaSnapshotStore {
       "PRIMARY KEY (account_id, storage_id, directory_id))",
     );
   }
-  async save(snapshot: CustomLibrarySnapshot): Promise<boolean> {
+  async save(snapshot: CustomLibrarySnapshot,db:Pick<Pool,"query">=this.pool): Promise<boolean> {
     const { root } = snapshot;
     if (!root.accountId || !root.storageId || !root.directoryId || !Number.isFinite(Date.parse(snapshot.scannedAt))) {
       throw new Error("CUSTOM_MEDIA_INVALID_SNAPSHOT");
     }
     await this.ensureSchema();
-    const result = await this.pool.query(
+    const result = await db.query(
       "INSERT INTO custom_media_library_snapshots (account_id,storage_id,directory_id,media_type,scanned_at,snapshot) " +
       "VALUES ($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT (account_id,storage_id,directory_id) DO UPDATE SET " +
       "media_type=EXCLUDED.media_type,scanned_at=EXCLUDED.scanned_at,snapshot=EXCLUDED.snapshot " +

@@ -43,7 +43,9 @@ async function ready():Promise<State> {
 }
 const supported=(provider:string)=>provider==="pan115" || provider==="quark";
 function readonlyReader(executor:ReturnType<typeof createScanExecutorForStorage>):CustomMediaReader {
-  return {listChildDirectories:id=>executor.listChildDirectories(id),listTree:input=>executor.listTree(input)};
+  const list=executor.listCustomMediaDirectory?.bind(executor);
+  if(!list)throw Error("CUSTOM_MEDIA_COMPLETE_LIST_UNSUPPORTED");
+  return {listChildDirectories:async id=>(await list(id)).directories,listTree:async input=>(await list(input.directoryId)).files,listCustomMediaDirectory:list};
 }
 function summarize(s:CustomLibrarySnapshot) {
   const resolutions=s.resolutions??[];
@@ -136,7 +138,7 @@ export async function startCustomMediaScan(accountId:string,storageId:string):Pr
         abort.signal.throwIfAborted();
         const current=(await repo.listConnectedStorages(accountId)).find(d=>d.id===storageId && d.status==="active" && d.providerUid===drive.providerUid);
         if(!current) throw Error("CUSTOM_MEDIA_STORAGE_CHANGED");
-        await s.store.save(resolved);
+        await s.store.save(resolved,client);
       }
       await update("completed","扫描完成",3,3);
     } catch(error) {

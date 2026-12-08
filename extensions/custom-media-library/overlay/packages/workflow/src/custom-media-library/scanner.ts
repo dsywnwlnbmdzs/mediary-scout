@@ -2,7 +2,7 @@ import type { MediaType, PackageTreeFile } from "../domain.js";
 import type { StorageExecutor } from "../ports.js";
 import type { CustomMediaResolution } from "./resolve.js";
 
-export type CustomMediaReader = Pick<StorageExecutor, "listChildDirectories" | "listTree">;
+export type CustomMediaReader = Pick<StorageExecutor, "listChildDirectories" | "listTree" | "listCustomMediaDirectory">;
 export interface CustomLibraryRoot {
   accountId: string;
   storageId: string;
@@ -159,8 +159,10 @@ export async function scanCustomLibrary(input: {
     if (seenDirs.has(directoryId)) throw new Error("CUSTOM_MEDIA_DUPLICATE_DIRECTORY");
     if (parents.length >= limits.maxDepth || seenDirs.size >= limits.maxDirectories) throw new Error("CUSTOM_MEDIA_SCAN_LIMIT");
     seenDirs.add(directoryId);
-    const listed = await input.reader.listTree({ directoryId, maxDepth: 1 });
-    for (const file of listed) {
+    const listing = input.reader.listCustomMediaDirectory ? await input.reader.listCustomMediaDirectory(directoryId) : {
+      files: await input.reader.listTree({ directoryId, maxDepth: 1 }), directories: await input.reader.listChildDirectories(directoryId),
+    };
+    for (const file of listing.files) {
       input.signal?.throwIfAborted();
       if (file.path.includes("/") || file.path.includes("\\")) throw new Error("CUSTOM_MEDIA_NON_SHALLOW_LISTING");
       const item = parseCustomMediaFile({ mediaType: input.root.mediaType, relativeDirectory: parents, directoryId, file });
@@ -169,7 +171,7 @@ export async function scanCustomLibrary(input: {
       if (files.size >= limits.maxFiles) throw new Error("CUSTOM_MEDIA_SCAN_LIMIT");
       files.set(item.fileId, item);
     }
-    for (const child of await input.reader.listChildDirectories(directoryId)) {
+    for (const child of listing.directories) {
       if (!child.name || child.name === "." || child.name === ".." || child.name.includes("/") || child.name.includes("\\")) {
         throw new Error("CUSTOM_MEDIA_INVALID_DIRECTORY_NAME");
       }

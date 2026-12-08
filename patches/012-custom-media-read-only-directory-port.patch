@@ -1,0 +1,14 @@
+diff --git a/packages/workflow/src/ports.ts b/packages/workflow/src/ports.ts
+--- a/packages/workflow/src/ports.ts
++++ b/packages/workflow/src/ports.ts
+@@ -117,7 +117,9 @@
+   /** Immediate child directories (one level, NOT recursive) — safe on root/parent
+    *  dirs (single listing, no rate-limit fan-out). Used by find-or-create dir
+    *  provisioning, which must read the children of an account root. */
+-  listChildDirectories(directoryId: string): Promise<Array<{ id: string; name: string }>>;
++  listChildDirectories(directoryId: string): Promise<Array<{ id: string; name: string }>>;
++  /** Full, non-recursive listing for the custom read-only media scanner. */
++  listCustomMediaDirectory?(directoryId: string): Promise<{files: PackageTreeFile[]; directories: Array<{id:string;name:string}>}>;
+   /** Move files (by provider file id) into a target directory inside the write scope. */
+   moveFiles(input: { fileIds: string[]; targetDirectoryId: string }): Promise<{ moved: string[] }>;
+   /** Cumulative 115 API calls made so far — feeds the per-step trace AND the agent

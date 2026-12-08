@@ -1,0 +1,35 @@
+diff --git a/packages/workflow/src/pan115-cookie-client.ts b/packages/workflow/src/pan115-cookie-client.ts
+--- a/packages/workflow/src/pan115-cookie-client.ts
++++ b/packages/workflow/src/pan115-cookie-client.ts
+@@ -157,7 +157,30 @@
+     return items;
+   }
+ 
+-  async getDirectoryInfo(input: { directoryId: string }): Promise<Pan115DirectoryInfo | null> {
++  /** Strict complete listing for independent library indexing. Unlike the legacy
++   * listing, a short/missing page or a changed count cannot be accepted as a snapshot. */
++  async listItemsComplete(input:{directoryId:string}):Promise<Pan115Item[]> {
++    const items:Pan115Item[]=[];
++    let expected:number|undefined;
++    for(let n=0;n<200;n++) {
++      if(n>0&&this.listPageDelayMs>0)await sleep(this.listPageDelayMs);
++      const page=await this.listPage(input.directoryId,items.length);
++      if(!this.listResolvedToRequested(page,input.directoryId))throw Error("CUSTOM_MEDIA_115_DIRECTORY_CHANGED");
++      const raw=recordValue(page,"count");
++      const total=typeof raw==="number"||typeof raw==="string"&&raw.trim()!==""?Number(raw):NaN;
++      if(!Number.isSafeInteger(total)||total<0||total>10000||(expected!==undefined&&total!==expected))throw Error("CUSTOM_MEDIA_115_INCOMPLETE_LIST");
++      expected=total;
++      const data=recordValue(page,"data");
++      if(!Array.isArray(data)||!data.every(isRecord))throw Error("CUSTOM_MEDIA_115_INCOMPLETE_LIST");
++      const rows=data as Pan115Item[];
++      items.push(...rows);
++      if(items.length===expected)return items;
++      if(!rows.length||items.length>expected)throw Error("CUSTOM_MEDIA_115_INCOMPLETE_LIST");
++    }
++    throw Error("CUSTOM_MEDIA_115_LIST_LIMIT");
++  }
++
++  async getDirectoryInfo(input: { directoryId: string }): Promise<Pan115DirectoryInfo | null> {
+     // ONE /files call gives everything getDirectoryInfo needs: it echoes the cid
+     // 115 actually resolved (a deleted cid silently resolves to the account root,
+     // so a mismatch means the directory is gone) AND carries the full ancestor
