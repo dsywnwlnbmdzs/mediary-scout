@@ -1,0 +1,313 @@
+diff --git a/packages/workflow/src/virtual-emby.ts b/packages/workflow/src/virtual-emby.ts
+--- a/packages/workflow/src/virtual-emby.ts
++++ b/packages/workflow/src/virtual-emby.ts
+@@ -36,7 +36,9 @@
+ import { isDriveFileNotFoundError, type DriveDownloadLink } from "./ports.js";
+ import type { TrackedSeasonState, WorkflowRepository } from "./repository.js";
+ import { getStorageBrand, isRegisteredStorageProvider } from "./storage-brands.js";
+-import { countUnindexedSeasonsFromLoadedData } from "./virtual-emby-backfill.js";
++import { countUnindexedSeasonsFromLoadedData } from "./virtual-emby-backfill.js";
++import {LOCAL_MEDIA_LIBRARY_ID,isLocalMediaId,readLocalMedia,localMediaFolders,updateLocalMediaProgress,type LocalMediaEntry,type LocalMediaFolder,type LocalMediaProgress} from "./custom-media-library/local-media.js";
++import {customMediaVersionLabel} from "./custom-media-library/version-label.js";
+ import {
+   discoverCopyDirectoryMetadata,
+   type CopyDirectoryMetadata,
+@@ -432,8 +434,10 @@
+   seasonById: Map<string, CatalogSeason>;
+   episodeById: Map<string, CatalogEpisode>;
+   storagesById: Map<string, ConnectedStorage>;
+-  unindexedSeasons: number;
+-}
++  unindexedSeasons: number;
++  localById:Map<string,LocalMediaEntry>;
++  localFolders:Map<string,LocalMediaFolder>;
++}
+ 
+ // ── Auth Helpers ─────────────────────────────────────────────────────────────
+ 
+@@ -621,11 +625,12 @@
+   options?: { allowProxyStreams?: boolean },
+ ): Promise<AccountCatalog> {
+   const allowProxyStreams = options?.allowProxyStreams ?? true;
+-  const [trackedStates, storages, driveOrderRaw, progressRows] = await Promise.all([
++  const [trackedStates, storages, driveOrderRaw, progressRows, localRows] = await Promise.all([
+     repo.listTrackedSeasonStates({ accountId, connectedStorageId: null }),
+     repo.listConnectedStorages(accountId),
+     repo.getAccountSetting(accountId, DRIVE_ORDER_SETTING_KEY),
+-    repo.listPlaybackProgress ? repo.listPlaybackProgress(accountId) : Promise.resolve([]),
++    repo.listPlaybackProgress ? repo.listPlaybackProgress(accountId) : Promise.resolve([]),
++    readLocalMedia(repo,accountId),
+   ]);
+ 
+   let driveOrder: string[] = [];
+@@ -952,10 +957,13 @@
+     allCopies,
+   ).unindexedSeasons;
+ 
+-  return {
+-    movies,
+-    tvSeries,
+-    animeSeries,
++  const local=localRows.filter(row=>allowProxyStreams||isDirectRedirectProvider(row.storage.provider));
++  return {
++    localById:new Map(local.map(row=>[row.id,row])),
++    localFolders:localMediaFolders(local),
++    movies,
++    tvSeries,
++    animeSeries,
+     movieById,
+     seriesById,
+     seasonById,
+@@ -1006,10 +1014,14 @@
+   accountId: string,
+   itemId: string,
+ ): Promise<PlayableCopy[]> {
+-  const ref = parseEmbyItemId(itemId);
+-  if (!ref || (ref.kind !== "movie" && ref.kind !== "episode")) {
+-    return [];
+-  }
++  if(isLocalMediaId(itemId)){
++    const row=(await readLocalMedia(repo,accountId)).find(r=>r.id===itemId);
++    return row?[localCopy(row)]:[];
++  }
++  const ref = parseEmbyItemId(itemId);
++  if (!ref || (ref.kind !== "movie" && ref.kind !== "episode")) {
++    return [];
++  }
+   const targetType: MediaType = ref.kind === "movie" ? "movie" : ref.mediaType;
+   const [allStates, storages, driveOrderRaw] = await Promise.all([
+     repo.listTrackedSeasonStates({ accountId, connectedStorageId: null }),
+@@ -1257,7 +1269,7 @@
+   };
+ }
+ 
+-function buildUserDataDto(progress: PlaybackProgress | null, unplayedItemCount?: number): Record<string, unknown> {
++function buildUserDataDto(progress: LocalMediaProgress | null, unplayedItemCount?: number): Record<string, unknown> {
+   const positionTicks = progress?.positionTicks ?? 0;
+   const durationTicks = progress?.durationTicks ?? 0;
+   const played = progress?.played ?? false;
+@@ -1385,7 +1397,31 @@
+   nowMs: number;
+ }
+ 
+-function buildMovieDto(
++function localCopy(row:LocalMediaEntry):PlayableCopy{
++  return {storage:row.storage,trackedSeasonId:row.id,episodeCode:"local",fileId:row.file.fileId,
++    directoryId:row.file.directoryId,sizeBytes:row.file.sizeBytes,quality:[customMediaVersionLabel(row.file.name,row.file.quality),row.file.name.slice(0,140)].join(" · "),recordedAt:row.recordedAt};
++}
++function buildLocalVideoDto(row:LocalMediaEntry,dtoCtx:DtoContext,metadata?:ReadonlyMap<string,CopyDirectoryMetadata>):Record<string,unknown>{
++  const copy=localCopy(row),meta=metadata?.get(copy.storage.id+"::"+copy.fileId);
++  const duration=row.progress?.durationTicks??0;
++  const source=buildMediaSourceDto(row.id,copy,dtoCtx.accountId,dtoCtx.token,duration,dtoCtx.nowMs,meta);
++  return {Id:row.id,ServerId:dtoCtx.serverId,Name:row.name,OriginalTitle:row.name,SortName:row.name,
++    ParentId:row.folders.at(-1)?.id??LOCAL_MEDIA_LIBRARY_ID,Type:"Video",MediaType:"Video",IsFolder:false,
++    ProviderIds:{},ImageTags:{},DateCreated:row.recordedAt,CanDownload:true,
++    RunTimeTicks:duration||undefined,Container:meta?.container,
++    HasSubtitles:Boolean(meta?.subtitles.length),MediaSources:[source],UserData:buildUserDataDto(row.progress)};
++}
++function buildLocalFolderDto(folder:LocalMediaFolder,dtoCtx:DtoContext):Record<string,unknown>{
++  return {Id:folder.id,ServerId:dtoCtx.serverId,Name:folder.name,SortName:folder.name,ParentId:folder.parentId,
++    IsFolder:true,Type:"Folder",ChildCount:folder.childCount,ImageTags:{},UserData:buildUserDataDto(null)};
++}
++function buildOtherLibraryDto(catalog:AccountCatalog,dtoCtx:DtoContext):Record<string,unknown>{
++  return {Id:LOCAL_MEDIA_LIBRARY_ID,ServerId:dtoCtx.serverId,Name:"其他",SortName:"其他",Type:"CollectionFolder",
++    CollectionType:"homevideos",IsFolder:true,ChildCount:[...catalog.localFolders.values()].filter(f=>f.parentId===LOCAL_MEDIA_LIBRARY_ID).length,
++    ImageTags:{},UserData:buildUserDataDto(null)};
++}
++
++function buildMovieDto(
+   movie: CatalogMovie,
+   dtoCtx: DtoContext,
+   metadataByCopyKey?: ReadonlyMap<string, CopyDirectoryMetadata>,
+@@ -1910,7 +1946,7 @@
+         MusicVideoCount: 0,
+         BoxSetCount: 0,
+         BookCount: 0,
+-        ItemCount: movieCount + seriesCount + episodeCount,
++        ItemCount: movieCount + seriesCount + episodeCount + catalog.localById.size,
+       },
+     };
+   }
+@@ -1963,7 +1999,12 @@
+       );
+       return { kind: "json", status: 200, body: buildEpisodeDto(episode, dtoCtx, metadata) };
+     }
+-    const dto = findSingleItemDto(catalog, itemId, dtoCtx);
++    const local=catalog.localById.get(itemId);
++    if(local){
++      const metadata=await resolveMetadataForCopies([localCopy(local)],{kind:"movie"},ctx.listDirectoryTree);
++      return {kind:"json",status:200,body:buildLocalVideoDto(local,dtoCtx,metadata)};
++    }
++    const dto = findSingleItemDto(catalog, itemId, dtoCtx);
+     if (!dto) {
+       return { kind: "json", status: 404, body: { error: `Item not found: ${itemId}` } };
+     }
+@@ -2085,7 +2126,7 @@
+     const limit = clampLimit(req.query.get("Limit") ?? req.query.get("limit"), 30);
+     const matches = queryItems(catalog, dtoCtx, {
+       recursive: true,
+-      includeItemTypes: new Set(["movie", "series"]),
++      includeItemTypes: new Set(["movie", "series", "video"]),
+       ...(term ? { searchTerm: term } : {}),
+       sortBy: "SortName",
+       sortOrder: "Ascending",
+@@ -2268,15 +2309,16 @@
+ ): Promise<VirtualEmbyResult> {
+   const movie = catalog.movieById.get(itemId);
+   const episode = catalog.episodeById.get(itemId);
+-  const copies = movie?.copies ?? episode?.copies;
++  const local=catalog.localById.get(itemId);
++  const copies = movie?.copies ?? episode?.copies ?? (local?[localCopy(local)]:undefined);
+   if (!copies || copies.length === 0) {
+     return { kind: "json", status: 404, body: { error: `Playable item not found: ${itemId}` } };
+   }
+-  const durationTicks = movie?.progress?.durationTicks ?? episode?.progress?.durationTicks ?? 0;
++  const durationTicks = movie?.progress?.durationTicks ?? episode?.progress?.durationTicks ?? local?.progress?.durationTicks ?? 0;
+   const metadataByCopyKey = await resolveMetadataForCopies(
+     copies,
+-    movie
+-      ? { kind: "movie" }
++    movie || local
++      ? { kind: "movie" }
+       : { kind: "episode", seasonNumber: episode!.seasonNumber, episodeCode: episode!.episodeCode },
+     listDirectoryTree,
+   );
+@@ -2322,9 +2364,9 @@
+     return { kind: "json", status: 400, body: { error: "Non-zero subtitle start offset is not supported" } };
+   }
+   const ref = parseEmbyItemId(input.itemId);
+-  if (!ref || (ref.kind !== "movie" && ref.kind !== "episode")) {
+-    return { kind: "json", status: 404, body: { error: `Playable item not found: ${input.itemId}` } };
+-  }
++  if ((!ref || (ref.kind !== "movie" && ref.kind !== "episode")) && !isLocalMediaId(input.itemId)) {
++    return { kind: "json", status: 404, body: { error: `Playable item not found: ${input.itemId}` } };
++  }
+   const decoded = decodeEmbyMediaSourceId(input.mediaSourceId);
+   if (!decoded) {
+     return { kind: "json", status: 404, body: { error: "Invalid MediaSourceId" } };
+@@ -2366,8 +2408,8 @@
+   const meta = discoverCopyDirectoryMetadata({
+     tree,
+     videoFileId: copy.fileId,
+-    kind: ref.kind,
+-    ...(ref.kind === "episode"
++    kind: ref?.kind === "episode" ? "episode" : "movie",
++    ...(ref?.kind === "episode"
+       ? { seasonNumber: ref.seasonNumber, episodeCode: copy.episodeCode }
+       : {}),
+   });
+@@ -2551,11 +2593,24 @@
+   repo: WorkflowRepository,
+   nowIso: string,
+ ): Promise<VirtualEmbyResult> {
+-  if (!repo.upsertPlaybackProgress || !repo.getPlaybackProgress) {
+-    return { kind: "empty", status: 204 };
+-  }
+-  const body = isRecord(rawBody) ? rawBody : {};
+-  const itemId = String(body["ItemId"] ?? body["itemId"] ?? "").trim();
++  const body = isRecord(rawBody) ? rawBody : {};
++  const itemId = String(body["ItemId"] ?? body["itemId"] ?? "").trim();
++  if(isLocalMediaId(itemId)){
++    await updateLocalMediaProgress(repo,accountId,itemId,existing=>{
++      const pos=Number(body["PositionTicks"]??body["positionTicks"]);
++      const dur=Number(body["RunTimeTicks"]??body["runTimeTicks"]);
++      const positionTicks=Number.isSafeInteger(pos)&&pos>=0?pos:existing?.positionTicks??0;
++      const durationTicks=Number.isSafeInteger(dur)&&dur>0?dur:existing?.durationTicks??0;
++      const ended=body["Played"]===true||body["played"]===true||body["PlaybackCompleted"]===true||
++        (durationTicks>0&&positionTicks/durationTicks>=COMPLETION_RATIO_THRESHOLD);
++      return {positionTicks:phase==="stopped"&&ended?0:positionTicks,durationTicks,played:Boolean(existing?.played||ended),
++        playCount:(existing?.playCount??0)+(ended&&!existing?.played?1:0),lastPlayedAt:nowIso};
++    });
++    return {kind:"empty",status:204};
++  }
++  if (!repo.upsertPlaybackProgress || !repo.getPlaybackProgress) {
++    return { kind: "empty", status: 204 };
++  }
+   const ref = parseEmbyItemId(itemId);
+   if (!ref || (ref.kind !== "movie" && ref.kind !== "episode")) {
+     return { kind: "empty", status: 204 };
+@@ -2612,10 +2667,15 @@
+   repo: WorkflowRepository,
+   nowIso: string,
+ ): Promise<VirtualEmbyResult> {
+-  const ref = parseEmbyItemId(itemId);
+-  if (!ref || (ref.kind !== "movie" && ref.kind !== "episode")) {
+-    return { kind: "json", status: 404, body: { error: `Unknown item: ${itemId}` } };
+-  }
++  if(isLocalMediaId(itemId)){
++    const next=await updateLocalMediaProgress(repo,accountId,itemId,existing=>({positionTicks:0,durationTicks:existing?.durationTicks??0,
++      played,playCount:played?Math.max(1,(existing?.playCount??0)+(existing?.played?0:1)):0,lastPlayedAt:nowIso}));
++    return next?{kind:"json",status:200,body:buildUserDataDto(next)}:{kind:"json",status:404,body:{error:"Unknown local item"}};
++  }
++  const ref = parseEmbyItemId(itemId);
++  if (!ref || (ref.kind !== "movie" && ref.kind !== "episode")) {
++    return { kind: "json", status: 404, body: { error: "Unknown item: "+itemId } };
++  }
+   const mediaType: MediaType = ref.kind === "movie" ? "movie" : ref.mediaType;
+   const seasonNumber = ref.kind === "movie" ? 1 : ref.seasonNumber;
+   const episodeNumber = ref.kind === "movie" ? 1 : ref.episodeNumber;
+@@ -2672,7 +2732,8 @@
+   if (catalog.animeSeries.length > 0) {
+     views.push(buildLibraryDto("anime", dtoCtx, catalog.animeSeries.length, pickLibraryCoverPath(catalog.animeSeries)));
+   }
+-  // Never return an empty Views list (some Emby clients error if Views is empty).
++  if(catalog.localById.size>0)views.push(buildOtherLibraryDto(catalog,dtoCtx));
++  // Never return an empty Views list (some Emby clients error if Views is empty).
+   if (views.length === 0) {
+     views.push(buildLibraryDto("movies", dtoCtx, 0));
+     views.push(buildLibraryDto("tv", dtoCtx, 0));
+@@ -2685,7 +2746,12 @@
+   itemId: string,
+   dtoCtx: DtoContext,
+ ): Record<string, unknown> | null {
+-  if (itemId === EMBY_LIBRARY_IDS.movies) {
++  if(itemId===LOCAL_MEDIA_LIBRARY_ID&&catalog.localById.size)return buildOtherLibraryDto(catalog,dtoCtx);
++  const localFolder=catalog.localFolders.get(itemId);
++  if(localFolder)return buildLocalFolderDto(localFolder,dtoCtx);
++  const local=catalog.localById.get(itemId);
++  if(local)return buildLocalVideoDto(local,dtoCtx);
++  if (itemId === EMBY_LIBRARY_IDS.movies) {
+     return buildLibraryDto("movies", dtoCtx, catalog.movies.length, pickLibraryCoverPath(catalog.movies));
+   }
+   if (itemId === EMBY_LIBRARY_IDS.tv) {
+@@ -2736,7 +2802,16 @@
+     }
+   } else if (opts.parentId) {
+     const parent = parseEmbyItemId(opts.parentId);
+-    if (parent?.kind === "library") {
++    if(opts.parentId===LOCAL_MEDIA_LIBRARY_ID||catalog.localFolders.has(opts.parentId)){
++      const id=opts.parentId;
++      for(const folder of catalog.localFolders.values()){
++        if(opts.recursive?folder.ancestors.includes(id):folder.parentId===id)dtos.push(buildLocalFolderDto(folder,dtoCtx));
++      }
++      for(const row of catalog.localById.values()){
++        const ancestors=[LOCAL_MEDIA_LIBRARY_ID,...row.folders.map(f=>f.id)];
++        if(opts.recursive?ancestors.includes(id):ancestors.at(-1)===id)dtos.push(buildLocalVideoDto(row,dtoCtx));
++      }
++    } else if (parent?.kind === "library") {
+       if (parent.library === "movies") {
+         dtos = catalog.movies.map((m) => buildMovieDto(m, dtoCtx));
+       } else {
+@@ -2788,7 +2863,11 @@
+     for (const s of [...catalog.tvSeries, ...catalog.animeSeries]) dtos.push(buildSeriesDto(s, dtoCtx.serverId));
+   }
+ 
+-  // Apply type filters
++  if(!opts.ids?.size&&!opts.parentId){
++    if(opts.recursive||opts.includeItemTypes?.size){for(const row of catalog.localById.values())dtos.push(buildLocalVideoDto(row,dtoCtx));}
++    else if(catalog.localById.size)dtos.push(buildOtherLibraryDto(catalog,dtoCtx));
++  }
++  // Apply type filters
+   if (opts.includeItemTypes && opts.includeItemTypes.size > 0) {
+     dtos = dtos.filter((d) => opts.includeItemTypes!.has(String(d["Type"] ?? "").toLowerCase()));
+   }
+@@ -2876,7 +2955,8 @@
+       items.push({ lastPlayedAt: ep.progress.lastPlayedAt, dto: buildEpisodeDto(ep, dtoCtx) });
+     }
+   }
+-  items.sort((a, b) => b.lastPlayedAt.localeCompare(a.lastPlayedAt));
++  for(const row of catalog.localById.values())if(row.progress&&row.progress.positionTicks>0&&!row.progress.played)items.push({lastPlayedAt:row.progress.lastPlayedAt,dto:buildLocalVideoDto(row,dtoCtx)});
++  items.sort((a, b) => b.lastPlayedAt.localeCompare(a.lastPlayedAt));
+   return items.map((i) => i.dto);
+ }
+ 
