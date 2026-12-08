@@ -109,4 +109,12 @@ image_status=$(curl -sS --max-time 20 -o "$tmp/image.out" -D "$tmp/image.headers
 [[ "$image_status" == 200 ]]
 grep -qi '^content-type: image/png' "$tmp/image.headers"
 ! grep -qi '^location:' "$tmp/image.headers"
+# With connected drives and every optional service disabled, no model is built.
+web_get '/api/workflows/run-next' "$tmp/idle.json"
+jq -e '.status=="idle"' "$tmp/idle.json" >/dev/null
+web_get '/api/workflows/run-type3?force=1' "$tmp/patrol.json"
+jq -e '.skipped=="llm_not_configured" and (.outcomes|length)==0' "$tmp/patrol.json" >/dev/null
+[[ "$(sql -tAc 'SELECT count(*) FROM workflow_runs')" == 0 ]]
+docker logs smoke-web > "$tmp/web.log" 2>&1
+! grep -Fq '[background-worker] drain failed: 未配置 AI 模型' "$tmp/web.log"
 echo 'CUSTOM_MEDIA_END_TO_END_OK'

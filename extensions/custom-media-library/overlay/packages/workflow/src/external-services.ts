@@ -23,7 +23,14 @@ export const EXTERNAL_SERVICE_DEFAULTS = {
   mediaRefresh:{label:"外部媒体服务器刷新（使用原有配置）",endpoint:""},
 } satisfies Record<string,{label:string;endpoint:string;secretLabel?:string;model?:string}>;
 export type ExternalServiceId=keyof typeof EXTERNAL_SERVICE_DEFAULTS;
-export interface ExternalServiceConfig {enabled:boolean;endpoint:string;secret:string;model:string;useProxy:boolean}
+export type LlmProtocol="chat"|"responses";
+export const LLM_REASONING_LEVELS=["default","none","low","medium","high","xhigh","max"] as const;
+export type LlmReasoningEffort=typeof LLM_REASONING_LEVELS[number];
+export interface ExternalServiceConfig {enabled:boolean;endpoint:string;secret:string;model:string;useProxy:boolean;protocol?:LlmProtocol;reasoningEffort?:LlmReasoningEffort;storeResponses?:boolean}
+function llmOptions(id:ExternalServiceId,raw:{protocol?:unknown;reasoningEffort?:unknown;storeResponses?:unknown}):Pick<ExternalServiceConfig,"protocol"|"reasoningEffort"|"storeResponses">{
+  if(id!=="llm")return {};
+  return {protocol:raw.protocol==="responses"?"responses":"chat",reasoningEffort:LLM_REASONING_LEVELS.includes(raw.reasoningEffort as LlmReasoningEffort)?raw.reasoningEffort as LlmReasoningEffort:"default",storeResponses:raw.storeResponses===true};
+}
 export const EXTERNAL_SERVICE_IDS=Object.keys(EXTERNAL_SERVICE_DEFAULTS) as ExternalServiceId[];
 export const externalServiceSetting=(id:ExternalServiceId)=>"external_service_"+id;
 export function isExternalServiceId(id:unknown):id is ExternalServiceId{
@@ -31,7 +38,7 @@ export function isExternalServiceId(id:unknown):id is ExternalServiceId{
 }
 export function externalServiceDefault(id:ExternalServiceId):ExternalServiceConfig{
   const d: {endpoint:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[id];
-  return {enabled:false,endpoint:d.endpoint,secret:"",model:d.model??"",useProxy:false};
+  return {enabled:false,endpoint:d.endpoint,secret:"",model:d.model??"",useProxy:false,...llmOptions(id,{})};
 }
 export function normalizeServiceEndpoint(value:string):string{
   const trimmed=value.trim();
@@ -49,10 +56,15 @@ export function parseExternalService(id:ExternalServiceId,raw:string|null):Exter
     const v=JSON.parse(raw) as Record<string,unknown>;
     if(!v||typeof v!=="object"||typeof v.endpoint!=="string"||typeof v.secret!=="string"||typeof v.model!=="string")return def;
     const endpoint=normalizeServiceEndpoint(v.endpoint);
-    return {enabled:v.enabled===true&&(id==="mediaRefresh"||Boolean(endpoint)),endpoint,secret:v.secret,model:v.model,useProxy:v.useProxy===true};
+    const definition:{label:string;endpoint:string;secretLabel?:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[id];
+    const secret=v.secret.trim(),model=v.model.trim(),options=llmOptions(id,v);
+    if(secret.length>16384||model.length>512)return def;
+    const ready=(id==="mediaRefresh"||Boolean(endpoint))&&(!definition.secretLabel||id==="llm"||Boolean(secret))&&(id!=="llm"||Boolean(model));
+    const validProtocol=id!=="llm"||v.protocol===undefined||v.protocol==="chat"||v.protocol==="responses";
+    return {enabled:v.enabled===true&&ready&&validProtocol,endpoint,secret,model,useProxy:v.useProxy===true,...options};
   }catch{return def;}
 }
-export function editExternalService(id:ExternalServiceId,prior:ExternalServiceConfig,input:{enabled:boolean;endpoint:string;secret:string;model:string;useProxy?:boolean;clearSecret?:boolean;reset?:boolean}):ExternalServiceConfig{
+export function editExternalService(id:ExternalServiceId,prior:ExternalServiceConfig,input:{enabled:boolean;endpoint:string;secret:string;model:string;useProxy?:boolean;protocol?:string;reasoningEffort?:string;storeResponses?:boolean;clearSecret?:boolean;reset?:boolean}):ExternalServiceConfig{
   if(input.reset)return externalServiceDefault(id);
   const endpoint=normalizeServiceEndpoint(input.endpoint);
   const model=input.model.trim();
@@ -64,7 +76,11 @@ export function editExternalService(id:ExternalServiceId,prior:ExternalServiceCo
   const definition: {label:string;endpoint:string;secretLabel?:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[id];
   if(input.enabled&&definition.secretLabel&&!secret&&id!=="llm")throw Error("启用前请填写凭据");
   if(input.enabled&&id==="llm"&&!model)throw Error("启用前请填写模型名称");
-  return {enabled:input.enabled===true,endpoint,secret,model,useProxy:input.useProxy===true};
+  if(id==="llm"&&input.protocol!==undefined&&input.protocol!=="chat"&&input.protocol!=="responses")throw Error("无效 API 协议");
+  if(id==="llm"&&input.reasoningEffort!==undefined&&!LLM_REASONING_LEVELS.includes(input.reasoningEffort as LlmReasoningEffort))throw Error("无效推理等级");
+  const options=llmOptions(id,{protocol:input.protocol??prior.protocol,reasoningEffort:input.reasoningEffort??prior.reasoningEffort,storeResponses:input.storeResponses??prior.storeResponses});
+  if(input.enabled&&id==="llm"&&options.protocol==="responses"&&!secret)throw Error("启用 Responses API 前请填写 API Key");
+  return {enabled:input.enabled===true,endpoint,secret,model,useProxy:input.useProxy===true,...options};
 }
 type Reader=(id:ExternalServiceId)=>Promise<ExternalServiceConfig>;
 const registry=globalThis as typeof globalThis & {__mediaryExternalServiceReader?:Reader};

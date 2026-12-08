@@ -113,12 +113,13 @@ diff --git a/apps/web/lib/workflow-runtime.ts b/apps/web/lib/workflow-runtime.ts
 @@ -3246,7 +3270,12 @@
    repository: { getSetting(key: string): Promise<string | null> },
    env: NodeJS.ProcessEnv = process.env,
- ): Promise<{ apiKey?: string; baseURL?: string; modelId?: string; source: "db" | "env" | "free-preset" }> {
+-): Promise<{ apiKey?: string; baseURL?: string; modelId?: string; source: "db" | "env" | "free-preset" }> {
++): Promise<{ apiKey?: string; baseURL?: string; modelId?: string; protocol?:import("@media-track/workflow").LlmProtocol; reasoningEffort?:import("@media-track/workflow").LlmReasoningEffort; storeResponses?:boolean; source: "db" | "env" | "free-preset" }> {
 -  const llm = await getLlmConfig(repository);
 +  if(externalServicePolicyActive()){
 +    const cfg=await externalService("llm");
 +    if(!cfg?.enabled)return {source:"db"};
-+    return {baseURL:cfg.endpoint,modelId:cfg.model,...(cfg.secret?{apiKey:cfg.secret}:{}),source:"db"};
++    return {baseURL:cfg.endpoint,modelId:cfg.model,protocol:cfg.protocol??"chat",reasoningEffort:cfg.reasoningEffort??"default",storeResponses:cfg.storeResponses===true,...(cfg.secret?{apiKey:cfg.secret}:{}),source:"db"};
 +  }
 +  const llm = await getLlmConfig(repository);
    // env 内部的 modern→legacy 兜底 blank-aware（Copilot r2 B）：出厂 .env.example

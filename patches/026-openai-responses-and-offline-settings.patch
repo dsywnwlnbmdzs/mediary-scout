@@ -1,0 +1,193 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -33,5 +33,6 @@
+   },
+   "dependencies": {
+-    "@ai-sdk/openai-compatible": "^2.0.48",
++    "@ai-sdk/openai": "3.0.69",
++    "@ai-sdk/openai-compatible": "^2.0.48",
+     "@waffo/pancake-ts": "0.25.0",
+     "ai": "^6.0.201",
+diff --git a/package-lock.json b/package-lock.json
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -11,5 +11,6 @@
+       ],
+       "dependencies": {
+-        "@ai-sdk/openai-compatible": "^2.0.48",
++        "@ai-sdk/openai": "3.0.69",
++        "@ai-sdk/openai-compatible": "^2.0.48",
+         "@waffo/pancake-ts": "0.25.0",
+         "ai": "^6.0.201",
+@@ -118,5 +119,21 @@
+       }
+     },
+-    "node_modules/@ai-sdk/openai-compatible": {
++    "node_modules/@ai-sdk/openai": {
++      "version": "3.0.69",
++      "resolved": "https://registry.npmjs.org/@ai-sdk/openai/-/openai-3.0.69.tgz",
++      "integrity": "sha512-T/J3ED6ERDsine+crkXHfraisSG20k6BkBdgjvXCvySYnnJ19IaLIOsQPYfvXdOsKrl0LVNghooTV/nKCA7SmQ==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@ai-sdk/provider": "3.0.10",
++        "@ai-sdk/provider-utils": "4.0.27"
++      },
++      "engines": {
++        "node": ">=18"
++      },
++      "peerDependencies": {
++        "zod": "^3.25.76 || ^4.1.8"
++      }
++    },
++    "node_modules/@ai-sdk/openai-compatible": {
+       "version": "2.0.48",
+       "resolved": "https://registry.npmjs.org/@ai-sdk/openai-compatible/-/openai-compatible-2.0.48.tgz",
+diff --git a/packages/workflow/src/agent-model.ts b/packages/workflow/src/agent-model.ts
+--- a/packages/workflow/src/agent-model.ts
++++ b/packages/workflow/src/agent-model.ts
+@@ -1,5 +1,7 @@
+ import {requireServiceEndpoint,externalServiceFetch} from "./external-services.js";
+ import { createOpenAICompatible, type OpenAICompatibleProviderSettings } from "@ai-sdk/openai-compatible";
+-import type { LanguageModel } from "ai";
++import {wrapLanguageModel,type LanguageModel} from "ai";
++import {createOpenAI} from "@ai-sdk/openai";
++import type {LlmProtocol,LlmReasoningEffort} from "./external-services.js";
+ 
+ /**
+@@ -46,6 +48,9 @@
+   baseURL?: string;
+   modelId?: string;
+-  providerName?: string;
+-  fetch?: typeof fetch;
++  providerName?: string;
++  fetch?: typeof fetch;
++  protocol?:LlmProtocol;
++  reasoningEffort?:LlmReasoningEffort;
++  storeResponses?:boolean;
+ }
+ 
+@@ -194,8 +199,38 @@
+  *  user's Settings → AI 模型 config (BYO self-host). Throws the agnostic config
+  *  error when baseURL/modelId are missing. */
+-export function createAgentModel(options: AgentModelOptions = {}): LanguageModel {
+-  const { providerSettings, modelId } = createAgentProviderConfig(options);
+-  return createOpenAICompatible(providerSettings)(modelId);
+-}
++export function createAgentModel(options: AgentModelOptions = {}): LanguageModel {
++  const { providerSettings, modelId } = createAgentProviderConfig(options);
++  if(options.protocol==="responses"){
++    const key=options.apiKey?.trim();
++    if(!key)throw Error("启用 Responses API 前请填写 API Key");
++    const model=createOpenAI({baseURL:options.baseURL!.trim(),apiKey:key,fetch:createErrorEnvelopeNormalizingFetch(options.fetch)}).responses(modelId);
++    const effort=options.reasoningEffort??"default";
++    // SDK 6 accepts unknown model IDs. Explicit forceReasoning for GPT-6
++    // preserves encrypted reasoning through stateless multi-step tool calls.
++    const reasoning=/^gpt-6(?:[.-]|$)/i.test(modelId)||effort!=="default";
++    return wrapLanguageModel({model,middleware:{
++      specificationVersion:"v3",
++      transformParams:async({params})=>({...params,providerOptions:{...params.providerOptions,openai:{
++        ...params.providerOptions?.openai,
++        store:options.storeResponses===true,
++        ...(reasoning?{forceReasoning:true}:{}),
++        ...(effort==="default"?{}:{reasoningEffort:effort}),
++      }}}),
++    }});
++  }
++  // Official GPT-6 Luna permits Chat Completions tools only without reasoning.
++  // Keep every other existing compatible provider's request unchanged.
++  if(/^gpt-6-luna(?:-|$)/i.test(modelId)&&providerSettings.baseURL?.replace(/\/+$/,"")==="https://api.openai.com/v1"){
++    const baseFetch=providerSettings.fetch??globalThis.fetch;
++    providerSettings.fetch=async(input,init)=>{
++      if(typeof init?.body==="string"){
++        const body=JSON.parse(init.body);
++        if(body&&typeof body==="object")return baseFetch(input,{...init,body:JSON.stringify({...body,reasoning_effort:"none"})});
++      }
++      return baseFetch(input,init);
++    };
++  }
++  return createOpenAICompatible(providerSettings)(modelId);
++}
+ 
+ /** An env value counts as「没配置」when it is unset OR blank — the shipped
+@@ -262,5 +297,5 @@
+   if (!s) return "";
+   s = s.replace(/\/+$/, "");
+-  s = s.replace(/\/chat\/completions$/i, "");
++  s = s.replace(/\/(?:chat\/completions|responses)$/i, "");
+   s = s.replace(/\/+$/, "");
+   return s;
+diff --git a/apps/web/lib/workflow-runtime.ts b/apps/web/lib/workflow-runtime.ts
+--- a/apps/web/lib/workflow-runtime.ts
++++ b/apps/web/lib/workflow-runtime.ts
+@@ -1183,6 +1183,7 @@
+ }
+ 
+-async function runNextQueuedWorkflowNow(claim: QueueClaimOptions | undefined) {
+-  const repository = getWorkflowRepository();
++async function runNextQueuedWorkflowNow(claim: QueueClaimOptions | undefined) {
++  if(externalServicePolicyActive() && await acquireLlmPreflightError(DEFAULT_ACCOUNT_ID))return {status:"idle" as const};
++  const repository = getWorkflowRepository();
+   // §7 form B: the worker resolves each CLAIMED run's account credentials via
+   // resolveAccountContext (claim-first), so bob's acquisition lands in bob's 115.
+@@ -2201,5 +2202,5 @@
+ type ScheduledType3Result = {
+   outcomes: Awaited<ReturnType<typeof runScheduledType3Monitoring>>;
+-  skipped?: "already_swept_today" | "before_scheduled_time" | "update_in_progress";
++  skipped?: "already_swept_today" | "before_scheduled_time" | "update_in_progress" | "llm_not_configured";
+   scheduledFor?: string;
+ };
+@@ -2216,6 +2217,7 @@
+ }
+ 
+-async function runScheduledType3Now(options?: { force?: boolean }): Promise<ScheduledType3Result> {
+-  const repository = getWorkflowRepository();
++async function runScheduledType3Now(options?: { force?: boolean }): Promise<ScheduledType3Result> {
++  if(externalServicePolicyActive() && await acquireLlmPreflightError(DEFAULT_ACCOUNT_ID))return {skipped:"llm_not_configured",outcomes:[]};
++  const repository = getWorkflowRepository();
+   let claimedNow: string[] = [];
+   let priorClaims: string[] = [];
+@@ -3307,6 +3309,7 @@
+     return null;
+   }
+-  const resolved = await resolveAgentModelConfig(settings, env);
+-  return llmConfigError(resolved);
++  if(externalServicePolicyActive()&&!(await externalService("llm"))?.enabled)return "AI 模型已关闭。需要自动获取或巡检时，请在「设置 → 第三方服务」启用并配置 AI 模型。";
++  const resolved = await resolveAgentModelConfig(settings, env);
++  return llmConfigError(resolved);
+ }
+ 
+@@ -3352,5 +3355,5 @@
+   // Cache per resolved config signature (so a Settings edit takes effect without
+   // a restart AND different accounts' models coexist).
+-  const signature = `${adapter}|${baseURL ?? ""}|${modelId ?? ""}|${apiKey ?? ""}`;
++  const signature = JSON.stringify([adapter,baseURL,modelId,apiKey,resolved.protocol,resolved.reasoningEffort,resolved.storeResponses]);
+   let model = agentModelCache.get(signature);
+   if (!model) {
+diff --git a/apps/web/app/actions.ts b/apps/web/app/actions.ts
+--- a/apps/web/app/actions.ts
++++ b/apps/web/app/actions.ts
+@@ -528,7 +528,8 @@
+     }
+     const result = await runScheduledType3({ force: true });
+-    if (result.skipped === "update_in_progress") {
+-      return { success: false, message: "正在更新，更新完成后再巡检。" };
+-    }
++    if (result.skipped === "update_in_progress") {
++      return { success: false, message: "正在更新，更新完成后再巡检。" };
++    }
++    if(result.skipped==="llm_not_configured")return {success:false,message:"AI 模型未启用或未配置，请到「设置 → 第三方服务」配置。自有媒体库扫描和播放不受影响。"};
+     return { success: true, checked: result.outcomes.length };
+   } catch (error) {
+diff --git a/apps/web/app/error.tsx b/apps/web/app/error.tsx
+--- a/apps/web/app/error.tsx
++++ b/apps/web/app/error.tsx
+@@ -20,6 +20,6 @@
+       <strong>页面渲染失败</strong>
+       <span>
+-        多半是部署环境连不上某个上游服务（TMDB／资源搜索）——国内网络未配置代理时常见。
+-        检查部署主机（或容器）的网络后重试。
++        页面遇到异常。请重试；若仍失败，请根据下方 digest 在 Web 容器日志中定位实际错误。
++        无需为排查而启用第三方服务。
+       </span>
+       <button className="primary-button" type="button" onClick={reset}>

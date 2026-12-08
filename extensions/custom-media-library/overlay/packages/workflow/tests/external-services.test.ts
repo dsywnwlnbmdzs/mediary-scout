@@ -92,3 +92,10 @@ describe("per-service proxy routing",()=>{
     expect(calls[3]).toMatchObject({proxy:null});
   });
 });
+
+it("reads incomplete credential records as disabled",()=>{
+  for(const id of ["tmdb","jev","haisou","prowlarr","assrt","bark","serverchan","wecom"] as const){
+    const cfg={...externalServiceDefault(id),endpoint:"https://example.test",enabled:true};
+    expect(parseExternalService(id,JSON.stringify(cfg))).toEqual({...cfg,enabled:false});
+  }
+});
