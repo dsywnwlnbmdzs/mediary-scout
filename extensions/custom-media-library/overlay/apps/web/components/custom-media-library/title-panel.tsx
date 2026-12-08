@@ -20,7 +20,7 @@ export function CustomMediaTitlePanel({detail,auth,allowProxyStreams,standalone,
       <div style={{display:"flex",gap:16,alignItems:"flex-start",marginBottom:20}}>
         {title.posterPath?
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={"https://image.tmdb.org/t/p/w342"+title.posterPath} alt="" style={{width:112,borderRadius:8}}/>:null}
+          <img src={"/api/artwork/w342"+title.posterPath} alt="" style={{width:112,borderRadius:8}}/>:null}
         <div><h1>{title.title} ({title.year})</h1><p className="panel-note">自有媒体 · 不参与自动获取或巡检</p>
           {title.overview?<p>{title.overview}</p>:null}
           <Link className="secondary-button" href={"/?q="+encodeURIComponent(title.title)}>搜索其他资源</Link>
