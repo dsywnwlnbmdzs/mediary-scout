@@ -1,5 +1,5 @@
-import {getCurrentAccountId} from "../../../../lib/workflow-runtime";
-import {artworkResponse} from "../../../../lib/custom-media-library/artwork-cache";
+import {getCurrentAccountId} from "../../../../../lib/workflow-runtime";
+import {artworkResponse} from "../../../../../lib/custom-media-library/artwork-cache";
 export const runtime="nodejs";
 type Context={params:Promise<{size:string;name:string}>};
 async function handle(request:Request,context:Context){

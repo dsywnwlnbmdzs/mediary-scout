@@ -97,4 +97,16 @@ emby_get "$guest_token" "Items?Ids=$local_id" | jq -e '.TotalRecordCount==0' >/d
 emby_get "$owner_token" 'Sessions/Playing/Progress' -X POST -H 'Content-Type: application/json' --data "{\"ItemId\":\"$local_id\",\"PositionTicks\":120000000,\"RunTimeTicks\":1000000000}" >/dev/null
 emby_get "$owner_token" "Items?Ids=$local_id" | jq -e '.Items[0].UserData.PlaybackPositionTicks==120000000' >/dev/null
 [[ "$(sql -tAc 'SELECT count(*) FROM custom_media_local_progress')" == 1 ]]
+# Optional third-party services are disabled on a fresh database. Image routes
+# must never redirect to an external server when the online service is off.
+web_get '/settings?tab=privacy' "$tmp/privacy.html"
+grep -Fq '第三方服务与隐私' "$tmp/privacy.html"
+image_status=$(curl -sS --max-time 20 -o "$tmp/image.out" -D "$tmp/image.headers" -w '%{http_code}' "$base/emby/Items/mov_900001/Images/Primary")
+[[ "$image_status" == 404 ]]
+! grep -qi '^location:' "$tmp/image.headers"
+sql -c "INSERT INTO custom_media_artwork_cache(cache_key,body,mime,etag,bytes) VALUES ('w500/smoke-fixture.jpg',decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=','base64'),'image/png','smoke-etag',68)" >/dev/null
+image_status=$(curl -sS --max-time 20 -o "$tmp/image.out" -D "$tmp/image.headers" -w '%{http_code}' "$base/emby/Items/mov_900001/Images/Primary")
+[[ "$image_status" == 200 ]]
+grep -qi '^content-type: image/png' "$tmp/image.headers"
+! grep -qi '^location:' "$tmp/image.headers"
 echo 'CUSTOM_MEDIA_END_TO_END_OK'

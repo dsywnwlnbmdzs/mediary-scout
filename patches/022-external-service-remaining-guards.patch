@@ -102,7 +102,7 @@ diff --git a/apps/web/lib/release-feed-server.ts b/apps/web/lib/release-feed-ser
    fetchImpl: typeof fetch = fetch,
  ): Promise<CommitRelation | null> {
 -  const key = `${base}...${head}`;
-+  if(!(await serviceAllowed("updates")))return null;
++  if(externalServicePolicyActive()){const before=generation;if(!(await serviceAllowed("updates"))||before!==generation)return null;}
 +  const key = `${base}...${head}`;
    const hit = relationCache.get(key);
    if (hit && Date.now() - hit.at < (hit.relation ? OK_TTL_MS : FAIL_TTL_MS)) return hit.relation;
@@ -125,7 +125,7 @@ diff --git a/apps/web/lib/release-feed-server.ts b/apps/web/lib/release-feed-ser
  /** Newest first. Failure-tolerant: an offline instance gets [] (and does not retry for 5 minutes). */
 -export async function fetchReleaseFeed(fetchImpl: typeof fetch = fetch): Promise<ReleaseEntry[]> {
 +export async function fetchReleaseFeed(fetchImpl: typeof fetch = fetch): Promise<ReleaseEntry[]> {
-+  if(!(await serviceAllowed("updates")))return [];
++  if(externalServicePolicyActive()){const before=generation;if(!(await serviceAllowed("updates"))||before!==generation)return [];}
    if (cache && Date.now() - cache.at < cache.ttl) return cache.feed;
    if (feedInFlight) return feedInFlight;
    const started = generation;
@@ -135,7 +135,7 @@ diff --git a/apps/web/lib/release-feed-server.ts b/apps/web/lib/release-feed-ser
   *  is not hidden for an hour. */
 -export async function fetchLatestDesktopRelease(fetchImpl: typeof fetch = fetch): Promise<DesktopRelease | null> {
 +export async function fetchLatestDesktopRelease(fetchImpl: typeof fetch = fetch): Promise<DesktopRelease | null> {
-+  if(!(await serviceAllowed("updates")))return null;
++  if(externalServicePolicyActive()){const before=generation;if(!(await serviceAllowed("updates"))||before!==generation)return null;}
    if (desktopCache && Date.now() - desktopCache.at < desktopCache.ttl) return desktopCache.release;
    if (desktopInFlight) return desktopInFlight;
    const started = generation;

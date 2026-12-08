@@ -172,9 +172,10 @@ export function withCustomMediaCatalog(native:WorkflowRepository,source:CustomEm
       if(key==="markEpisodeCopyFileMissing")return markMissing;
       if(key==="setEpisodeCopyFileStatus")return setStatus;
       if(key==="listAllTrackedSeasonStates"&&source.artwork)return async()=>{
-        const nativeStates=await native.listAllTrackedSeasonStates();
+        // This repository wrapper is scoped to one image request. The source
+        // performs a targeted lookup for both native and independent titles.
         const extra=await source.artwork?.().catch(()=>null);
-        return extra?[...nativeStates,extra]:nativeStates;
+        return extra?[extra]:[];
       };
       const value=Reflect.get(target,key,target);
       return typeof value==="function"?value.bind(target):value;

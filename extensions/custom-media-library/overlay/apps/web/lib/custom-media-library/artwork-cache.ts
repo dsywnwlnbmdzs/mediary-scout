@@ -7,10 +7,10 @@ import {postgresConnectionString} from "../workflow-runtime";
 const MAX_CACHE=512*1024*1024,MAX_FILE=8*1024*1024;
 const sizes=["w92","w154","w185","w342","w500","w780","w1280"] as const;
 type Artwork={body:Buffer;mime:string;etag:string};
-type State={pool:pg.Pool;ready?:Promise<void>;inflight:Map<string,Promise<Artwork|null>>;downloads:number};
+type State={pool:pg.Pool;ready?:Promise<void>;inflight:Map<string,Promise<Artwork|null>>;downloads:number;waiters:Array<()=>void>};
 const g=globalThis as typeof globalThis&{__mediaryArtworkCache?:State};
 function state():State{
-  return g.__mediaryArtworkCache??=( {pool:new pg.Pool({connectionString:postgresConnectionString(),max:3,connectionTimeoutMillis:5000}),inflight:new Map(),downloads:0});
+  return g.__mediaryArtworkCache??=( {pool:new pg.Pool({connectionString:postgresConnectionString(),max:3,connectionTimeoutMillis:5000}),inflight:new Map(),downloads:0,waiters:[]});
 }
 async function ready(s:State){
   s.ready??=s.pool.query("CREATE TABLE IF NOT EXISTS custom_media_artwork_cache (cache_key text PRIMARY KEY,body bytea NOT NULL,mime text NOT NULL,etag text NOT NULL,bytes integer NOT NULL,last_used timestamptz NOT NULL DEFAULT now())").then(()=>undefined).catch(e=>{delete s.ready;throw e;});
@@ -39,11 +39,22 @@ async function cached(s:State,key:string):Promise<Artwork|null>{
     await s.pool.query("UPDATE custom_media_artwork_cache SET last_used=now() WHERE cache_key=$1",[key]);
   return row;
 }
+async function acquireSlot(s:State):Promise<boolean>{
+  if(s.downloads<3){s.downloads++;return true;}
+  if(s.waiters.length>=64)return false;
+  return new Promise(resolve=>{
+    const resume=()=>{clearTimeout(timer);resolve(true);};
+    const timer=setTimeout(()=>{const i=s.waiters.indexOf(resume);if(i>=0)s.waiters.splice(i,1);resolve(false);},20000);
+    s.waiters.push(resume);
+  });
+}
+function releaseSlot(s:State){const next=s.waiters.shift();if(next)next();else s.downloads--;}
 async function download(s:State,size:string,name:string,key:string):Promise<Artwork|null>{
-  const cfg=await externalService("artwork");
-  if(!cfg?.enabled||s.downloads>=3)return null;
-  s.downloads++;
+  if(!(await externalService("artwork"))?.enabled)return null;
+  if(!await acquireSlot(s))return null;
   try{
+    const cfg=await externalService("artwork");
+    if(!cfg?.enabled)return null;
     const url=cfg.endpoint+"/"+size+"/"+encodeURIComponent(name);
     await requireServiceEndpoint("artwork",url);
     const res=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(10000),cache:"no-store"});
@@ -67,7 +78,7 @@ async function download(s:State,size:string,name:string,key:string):Promise<Artw
       await client.query("COMMIT");
     }catch(error){await client.query("ROLLBACK").catch(()=>undefined);throw error;}finally{client.release();}
     return {body,mime,etag};
-  }finally{s.downloads--;}
+  }finally{releaseSlot(s);}
 }
 export async function readArtwork(size:string,name:string):Promise<Artwork|null>{
   if(!validArtworkPath(size,name)||!process.env.MEDIA_TRACK_POSTGRES_URL)return null;
@@ -78,7 +89,7 @@ export async function readArtwork(size:string,name:string):Promise<Artwork|null>
     if(hit)return hit;
     const old=s.inflight.get(key);
     if(old)return old;
-    if(s.inflight.size>=24)return null;
+    if(s.inflight.size>=67)return null;
     const task=download(s,size,name,key).catch(()=>null).finally(()=>s.inflight.delete(key));
     s.inflight.set(key,task);
     return task;

@@ -227,7 +227,9 @@ export function getCustomMediaEmbyRepository(native:WorkflowRepository,imageItem
       const ref=parseEmbyItemId(imageItemId);
       if(!ref||ref.kind==="library")return null;
       const type=ref.kind==="movie"?"movie":ref.mediaType;
-      const title=await (await ready()).store.findArtwork(ref.tmdbId,type);
+      const s=await ready();
+      const nativeArtwork=await s.pool.query<{title:TrackedSeasonState["title"]}>("SELECT m.payload AS title FROM media_titles m WHERE m.payload->>'tmdbId'=$1 AND m.payload->>'type'=$2 AND (NULLIF(m.payload->>'posterPath','') IS NOT NULL OR NULLIF(m.payload->>'backdropPath','') IS NOT NULL) AND EXISTS (SELECT 1 FROM tracked_seasons t WHERE t.media_title_id=m.id) LIMIT 1",[String(ref.tmdbId),type]);
+      const title=nativeArtwork.rows[0]?.title??await s.store.findArtwork(ref.tmdbId,type);
       if(!title)return null;
       return {accountId:"",connectedStorageId:null,title,
         season:{id:"custom-media:artwork",mediaTitleId:title.id,seasonNumber:1,status:"completed" as const,

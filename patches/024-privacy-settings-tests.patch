@@ -1,0 +1,60 @@
+diff --git a/apps/web/lib/settings-tabs-model.test.ts b/apps/web/lib/settings-tabs-model.test.ts
+--- a/apps/web/lib/settings-tabs-model.test.ts
++++ b/apps/web/lib/settings-tabs-model.test.ts
+@@ -75,26 +75,30 @@
+-describe("SETTINGS_TABS", () => {
+-  it("七个 tab、顺序与标签固定", () => {
+-    expect(SETTINGS_TABS.map((tab) => tab.id)).toEqual([
+-      "drives",
+-      "services",
+-      "preferences",
+-      "patrol",
+-      "update",
+-      "account",
+-      "remote",
+-    ]);
+-    expect(SETTINGS_TABS.map((tab) => tab.label)).toEqual([
+-      "网盘",
+-      "资源与服务",
+-      "获取偏好",
+-      "巡检与通知",
+-      "更新",
+-      "账号",
+-      "远程访问",
+-    ]);
+-  });
+-
+-  it("受观察（内容为空即隐藏）的 tab 就是 account + remote + update", () => {
+-    expect([...OBSERVED_SETTINGS_TABS]).toEqual(["account", "remote", "update"]);
+-  });
+-});
++describe("SETTINGS_TABS", () => {
++  it("八个 tab、顺序与标签固定", () => {
++    expect(SETTINGS_TABS.map((tab) => tab.id)).toEqual([
++      "drives",
++      "services",
++      "privacy",
++      "preferences",
++      "patrol",
++      "update",
++      "account",
++      "remote",
++    ]);
++    expect(SETTINGS_TABS.map((tab) => tab.label)).toEqual([
++      "网盘",
++      "资源与服务",
++      "第三方服务",
++      "获取偏好",
++      "巡检与通知",
++      "更新",
++      "账号",
++      "远程访问",
++    ]);
++  });
++
++  it("受观察的 tab 包括管理员第三方服务", () => {
++    expect([...OBSERVED_SETTINGS_TABS]).toEqual(["account", "remote", "update", "privacy"]);
++    expect(resolveSettingsTab("privacy",{})).toBe("drives");
++    expect(resolveSettingsTab("privacy",{privacy:true})).toBe("privacy");
++  });
++});
