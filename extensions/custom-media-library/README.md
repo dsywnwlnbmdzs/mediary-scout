@@ -15,3 +15,7 @@ The library settings offer a separate retry of pending files, using only persist
 ### Other videos and version labels
 
 Unresolved files remain in an independent, read-only Other library (web and virtual Emby), preserving drive/category/folder hierarchy and a stable account-scoped physical-file identity. No fabricated TMDB ID, no synthetic native tasks. Matched files leave Other automatically. Local progress is stored separately; transfer of old progress to a later matched TMDB item is not yet implemented. Remote proxy policy is unchanged. Version labels are derived from filenames only, without video probing. Custom artwork, custom descriptions, and per-folder scraper settings are out of scope.
+
+### Per-service outbound proxy
+
+The owner-only Third-party Services page stores one optional HTTP/HTTPS forward proxy (optional basic authentication) and an independent `useProxy` flag for every service. Defaults and old records are direct; enabling a proxied service requires a configured proxy. A disabled service cannot dispatch; proxy failure or missing configuration cannot silently fall back to direct. The per-request dispatcher also isolates direct service requests from legacy global environment proxy settings. Resetting a service restores its preset, disables it and clears its proxy flag. Cloud-drive access/streaming and manual Docker downloads remain outside the optional-service policy. SOCKS proxies are not supported by this setting.

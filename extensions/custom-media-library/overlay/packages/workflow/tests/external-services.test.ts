@@ -49,3 +49,46 @@ describe("actual request boundary",()=>{
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
+
+
+import {externalProxyDefault,parseExternalProxy,editExternalProxy,externalServiceFetch,installExternalProxyTransport,uninstallExternalProxyTransportForTests} from "../src/external-services.js";
+afterEach(uninstallExternalProxyTransportForTests);
+describe("per-service proxy routing",()=>{
+  it("defaults old records to direct and resets proxy selection independently",()=>{
+    const old={enabled:true,endpoint:"https://example.test",secret:"",model:""};
+    expect(parseExternalService("artwork",JSON.stringify(old)).useProxy).toBe(false);
+    const cfg={...externalServiceDefault("artwork"),useProxy:true};
+    expect(editExternalService("artwork",cfg,{...cfg,reset:true}).useProxy).toBe(false);
+    expect(parseExternalProxy(null)).toEqual(externalProxyDefault());
+    expect(editExternalProxy(externalProxyDefault(),{endpoint:"http://192.168.1.1:7890/",username:"",password:""}).endpoint).toBe("http://192.168.1.1:7890");
+    expect(()=>editExternalProxy(externalProxyDefault(),{endpoint:"socks5://proxy.test:1080",username:"",password:""})).toThrow();
+    const prior={endpoint:"http://proxy.test:7890",username:"me",password:"secret"};
+    expect(editExternalProxy(prior,{endpoint:"http://other.test:7890",username:"me",password:""}).password).toBe("");
+  });
+  it("routes requests separately, never dispatches a disabled service or falls back after proxy error",async()=>{
+    let enabled=true,useProxy=true,endpoint="http://proxy.test:7890";
+    installExternalServiceReader(async id=>({...externalServiceDefault(id),enabled:id==="artwork"?enabled:id==="tmdbProxy",useProxy:id==="artwork"&&useProxy}));
+    const calls:unknown[]=[];
+    let fail=false;
+    installExternalProxyTransport(async()=>({endpoint,username:"",password:""}),async(proxy,input,init)=>{
+      calls.push({proxy,input,redirect:init.redirect,cache:init.cache});
+      if(fail)throw Error("proxy offline");
+      return new Response("ok");
+    });
+    const a="https://image.tmdb.org/t/p/w500/file.jpg",b="https://tmdb-proxy.mediaryscout.app/movie/1";
+    await externalServiceFetch("artwork",a);
+    await externalServiceFetch("tmdbProxy",b);
+    expect(calls).toEqual([{proxy:{endpoint,username:"",password:""},input:a,redirect:"error",cache:"no-store"},{proxy:null,input:b,redirect:"error",cache:"no-store"}]);
+    enabled=false;
+    await expect(externalServiceFetch("artwork",a)).rejects.toThrow("EXTERNAL_SERVICE_DISABLED");
+    enabled=true;endpoint="";
+    await expect(externalServiceFetch("artwork",a)).rejects.toThrow("EXTERNAL_PROXY_NOT_CONFIGURED");
+    expect(calls).toHaveLength(2);
+    endpoint="http://proxy.test:7890";fail=true;
+    await expect(externalServiceFetch("artwork",a)).rejects.toThrow("proxy offline");
+    expect(calls).toHaveLength(3);
+    fail=false;useProxy=false;
+    await externalServiceFetch("artwork",a);
+    expect(calls[3]).toMatchObject({proxy:null});
+  });
+});

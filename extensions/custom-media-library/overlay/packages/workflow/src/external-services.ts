@@ -23,7 +23,7 @@ export const EXTERNAL_SERVICE_DEFAULTS = {
   mediaRefresh:{label:"外部媒体服务器刷新（使用原有配置）",endpoint:""},
 } satisfies Record<string,{label:string;endpoint:string;secretLabel?:string;model?:string}>;
 export type ExternalServiceId=keyof typeof EXTERNAL_SERVICE_DEFAULTS;
-export interface ExternalServiceConfig {enabled:boolean;endpoint:string;secret:string;model:string}
+export interface ExternalServiceConfig {enabled:boolean;endpoint:string;secret:string;model:string;useProxy:boolean}
 export const EXTERNAL_SERVICE_IDS=Object.keys(EXTERNAL_SERVICE_DEFAULTS) as ExternalServiceId[];
 export const externalServiceSetting=(id:ExternalServiceId)=>"external_service_"+id;
 export function isExternalServiceId(id:unknown):id is ExternalServiceId{
@@ -31,7 +31,7 @@ export function isExternalServiceId(id:unknown):id is ExternalServiceId{
 }
 export function externalServiceDefault(id:ExternalServiceId):ExternalServiceConfig{
   const d: {endpoint:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[id];
-  return {enabled:false,endpoint:d.endpoint,secret:"",model:d.model??""};
+  return {enabled:false,endpoint:d.endpoint,secret:"",model:d.model??"",useProxy:false};
 }
 export function normalizeServiceEndpoint(value:string):string{
   const trimmed=value.trim();
@@ -49,10 +49,10 @@ export function parseExternalService(id:ExternalServiceId,raw:string|null):Exter
     const v=JSON.parse(raw) as Record<string,unknown>;
     if(!v||typeof v!=="object"||typeof v.endpoint!=="string"||typeof v.secret!=="string"||typeof v.model!=="string")return def;
     const endpoint=normalizeServiceEndpoint(v.endpoint);
-    return {enabled:v.enabled===true&&(id==="mediaRefresh"||Boolean(endpoint)),endpoint,secret:v.secret,model:v.model};
+    return {enabled:v.enabled===true&&(id==="mediaRefresh"||Boolean(endpoint)),endpoint,secret:v.secret,model:v.model,useProxy:v.useProxy===true};
   }catch{return def;}
 }
-export function editExternalService(id:ExternalServiceId,prior:ExternalServiceConfig,input:{enabled:boolean;endpoint:string;secret:string;model:string;clearSecret?:boolean;reset?:boolean}):ExternalServiceConfig{
+export function editExternalService(id:ExternalServiceId,prior:ExternalServiceConfig,input:{enabled:boolean;endpoint:string;secret:string;model:string;useProxy?:boolean;clearSecret?:boolean;reset?:boolean}):ExternalServiceConfig{
   if(input.reset)return externalServiceDefault(id);
   const endpoint=normalizeServiceEndpoint(input.endpoint);
   const model=input.model.trim();
@@ -64,7 +64,7 @@ export function editExternalService(id:ExternalServiceId,prior:ExternalServiceCo
   const definition: {label:string;endpoint:string;secretLabel?:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[id];
   if(input.enabled&&definition.secretLabel&&!secret&&id!=="llm")throw Error("启用前请填写凭据");
   if(input.enabled&&id==="llm"&&!model)throw Error("启用前请填写模型名称");
-  return {enabled:input.enabled===true,endpoint,secret,model};
+  return {enabled:input.enabled===true,endpoint,secret,model,useProxy:input.useProxy===true};
 }
 type Reader=(id:ExternalServiceId)=>Promise<ExternalServiceConfig>;
 const registry=globalThis as typeof globalThis & {__mediaryExternalServiceReader?:Reader};
@@ -105,4 +105,72 @@ export async function serviceRequestBase(id:ExternalServiceId,legacy:string):Pro
   if(!cfg)return legacy;
   if(!cfg.enabled||!cfg.endpoint)throw Error("EXTERNAL_SERVICE_DISABLED");
   return cfg.endpoint;
+}
+
+
+/** Optional instance proxy; never inferred from HTTP_PROXY or HTTPS_PROXY. */
+export const EXTERNAL_PROXY_SETTING="external_service_proxy_v1";
+export interface ExternalProxyConfig {endpoint:string;username:string;password:string}
+export function externalProxyDefault():ExternalProxyConfig{return {endpoint:"",username:"",password:""};}
+export function normalizeExternalProxyEndpoint(raw:string):string{
+  if(!raw.trim())return "";
+  const endpoint=normalizeServiceEndpoint(raw);
+  const u=new URL(endpoint);
+  if(u.pathname!=="/"||u.search||u.hash)throw Error("代理地址只能包含 HTTP/HTTPS 协议、主机和端口");
+  return u.origin;
+}
+export function parseExternalProxy(raw:string|null):ExternalProxyConfig{
+  try{
+    const obj=raw?JSON.parse(raw):null;
+    if(!obj||typeof obj.endpoint!=="string"||typeof obj.username!=="string"||typeof obj.password!=="string")return externalProxyDefault();
+    const endpoint=normalizeExternalProxyEndpoint(obj.endpoint);
+    if(!endpoint||obj.username.length>256||obj.username.includes(":")||obj.password.length>4096||(!obj.username&&obj.password))return externalProxyDefault();
+    return {endpoint,username:obj.username,password:obj.password};
+  }catch{return externalProxyDefault();}
+}
+export function editExternalProxy(prior:ExternalProxyConfig,input:{endpoint:string;username:string;password:string;clearPassword?:boolean;reset?:boolean}):ExternalProxyConfig{
+  if(input.reset)return externalProxyDefault();
+  const endpoint=normalizeExternalProxyEndpoint(input.endpoint);
+  if(!endpoint)return externalProxyDefault();
+  const username=input.username.trim();
+  const password=input.clearPassword?"":input.password||(endpoint===prior.endpoint&&username===prior.username?prior.password:"");
+  if(username.length>256||username.includes(":")||password.length>4096||(!username&&password))throw Error("无效代理认证配置");
+  return {endpoint,username,password};
+}
+type ProxyReader=()=>Promise<ExternalProxyConfig>;
+type ServiceTransport=(proxy:ExternalProxyConfig|null,input:Parameters<typeof fetch>[0],init:RequestInit,fetchImpl:typeof fetch)=>Promise<Response>;
+const transports=globalThis as typeof globalThis&{__mediaryProxyReader?:ProxyReader;__mediaryServiceTransport?:ServiceTransport};
+export function installExternalProxyTransport(reader:ProxyReader,transport:ServiceTransport):void{
+  transports.__mediaryProxyReader=reader;transports.__mediaryServiceTransport=transport;
+}
+export function uninstallExternalProxyTransportForTests():void{
+  delete transports.__mediaryProxyReader;delete transports.__mediaryServiceTransport;
+}
+/** Policy and transport are selected together, for each request. A failed
+ * proxy never retries directly; disabling a service wins over proxy selection.
+ * Media refresh has separately validated, administrator-configured targets. */
+export async function externalServiceFetch(ids:ExternalServiceId|readonly ExternalServiceId[],input:Parameters<typeof fetch>[0],init?:RequestInit,fetchImpl:typeof fetch=globalThis.fetch):Promise<Response>{
+  if(!externalServicePolicyActive())return fetchImpl(input,init);
+  const target=typeof input==="string"?input:input instanceof URL?input.href:input.url;
+  const u=new URL(target);
+  if(!["http:","https:"].includes(u.protocol)||u.username||u.password)throw Error("EXTERNAL_SERVICE_INVALID_TARGET");
+  const choices=typeof ids==="string"?[ids]:ids;
+  const allowed:Array<{id:ExternalServiceId;config:ExternalServiceConfig}>=[];
+  for(const id of choices){
+    const config=await externalService(id);
+    if(config?.enabled&&(id==="mediaRefresh"||serviceEndpointContains(config.endpoint,target)))allowed.push({id,config});
+  }
+  if(!allowed.length)throw Error("EXTERNAL_SERVICE_DISABLED");
+  // A shared URL must not silently select the other service's proxy policy.
+  allowed.sort((a,b)=>b.config.endpoint.length-a.config.endpoint.length);
+  const selected=allowed[0]!;
+  if(allowed.some(x=>x.config.endpoint.length===selected.config.endpoint.length&&x.config.useProxy!==selected.config.useProxy))throw Error("EXTERNAL_SERVICE_AMBIGUOUS_PROXY");
+  const transport=transports.__mediaryServiceTransport;
+  if(!transport)throw Error("EXTERNAL_SERVICE_TRANSPORT_UNAVAILABLE");
+  let proxy:ExternalProxyConfig|null=null;
+  if(selected.config.useProxy){
+    proxy=await transports.__mediaryProxyReader?.()??null;
+    if(!proxy?.endpoint)throw Error("EXTERNAL_PROXY_NOT_CONFIGURED");
+  }
+  return transport(proxy,input,{...init,redirect:"error",cache:"no-store"},fetchImpl);
 }

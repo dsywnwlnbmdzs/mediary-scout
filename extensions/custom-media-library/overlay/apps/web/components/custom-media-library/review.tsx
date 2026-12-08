@@ -47,7 +47,7 @@ export function CustomMediaReview({storageId}:{storageId:string}) {
         {review.items.map(row=><div key={row.directoryId+":"+row.fileId} className="drive-card" style={{marginTop:8}}>
           <p style={{overflowWrap:"anywhere"}}>{row.path}</p>
           <p className="panel-note">{row.status==="missing"?"文件失效":row.status==="matched"?
-            (row.matchedTitle??"已匹配")+" · TMDB "+row.tmdbId+(row.source==="manual"?" · 手动确认":""):
+            (row.matchedTitle??"已匹配")+" · TMDB "+row.tmdbId+(row.source==="manual"?" · 手动确认":row.source==="nfo"?" · NFO 本地元数据":""):
             reasons[row.reason??""]??"待识别"}</p>
           {row.status!=="missing"?<button type="button" className="secondary-button" disabled={pending} onClick={()=>select(row)}>匹配 / 纠正</button>:null}
         </div>)}

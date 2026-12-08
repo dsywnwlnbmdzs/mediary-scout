@@ -1,0 +1,89 @@
+diff --git a/packages/workflow/src/fetch-with-timeout.ts b/packages/workflow/src/fetch-with-timeout.ts
+--- a/packages/workflow/src/fetch-with-timeout.ts
++++ b/packages/workflow/src/fetch-with-timeout.ts
+@@ -1,9 +1,12 @@
+-export async function fetchWithTimeout(
++import {externalServiceFetch,type ExternalServiceId} from "./external-services.js";
++
++export async function fetchWithTimeout(
+   url: string,
+   init: RequestInit,
+-  timeoutMs: number,
+-): Promise<Response> {
++  timeoutMs: number,
++  service?:ExternalServiceId,
++): Promise<Response> {
+   const timeout = AbortSignal.timeout(timeoutMs);
+   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+-  return fetch(url, { ...init, signal });
++  return service?externalServiceFetch(service,url,{...init,signal}):fetch(url,{...init,signal});
+ }
+diff --git a/packages/workflow/src/notify.ts b/packages/workflow/src/notify.ts
+--- a/packages/workflow/src/notify.ts
++++ b/packages/workflow/src/notify.ts
+@@ -153,8 +153,9 @@
+ const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
+ 
+-const defaultFetch: NotifyFetch = async (url, init) => {
+-  const response = await fetchWithTimeout(url, init, DEFAULT_HTTP_TIMEOUT_MS);
+-  return { ok: response.ok, status: response.status };
+-};
++const defaultFetch = (service:"bark"|"serverchan"|"wecom"|"webhook"):NotifyFetch => async (url,init) => {
++  const response = await fetchWithTimeout(url,init,DEFAULT_HTTP_TIMEOUT_MS,service);
++  await response.body?.cancel().catch(()=>undefined);
++  return {ok:response.ok,status:response.status};
++};
+ 
+ function assertDelivered(channelId: string, result: { ok: boolean; status: number }): void {
+@@ -170,6 +171,6 @@
+   fetchImpl?: NotifyFetch;
+ }): NotifyChannel {
+-  const fetchImpl = options.fetchImpl ?? defaultFetch;
+-  const baseUrl = (options.baseUrl ?? "https://api.day.app").replace(/\/$/, "");
++  const fetchImpl = options.fetchImpl ?? defaultFetch("bark");
++  const baseUrl = (options.baseUrl ?? "https://api.day.app").replace(/\/$/, "");
+   return {
+     id: "bark",
+@@ -197,7 +198,7 @@
+   fetchImpl?: NotifyFetch;
+ }): NotifyChannel {
+-  const fetchImpl = options.fetchImpl ?? defaultFetch;
+-  return {
+-    id: "serverchan",
++  const fetchImpl = options.fetchImpl ?? defaultFetch("serverchan");
++  return {
++    id: "serverchan",
+     async send(message) {
+       const body = new URLSearchParams({
+@@ -220,7 +221,7 @@
+   fetchImpl?: NotifyFetch;
+ }): NotifyChannel {
+-  const fetchImpl = options.fetchImpl ?? defaultFetch;
+-  return {
+-    id: "wecom",
++  const fetchImpl = options.fetchImpl ?? defaultFetch("wecom");
++  return {
++    id: "wecom",
+     async send(message) {
+       const payload =
+@@ -253,7 +254,7 @@
+   fetchImpl?: NotifyFetch;
+ }): NotifyChannel {
+-  const fetchImpl = options.fetchImpl ?? defaultFetch;
+-  return {
+-    id: "webhook",
++  const fetchImpl = options.fetchImpl ?? defaultFetch("webhook");
++  return {
++    id: "webhook",
+     async send(message) {
+       const result = await fetchImpl(options.url, {
+diff --git a/packages/workflow/src/media-server-refresh.ts b/packages/workflow/src/media-server-refresh.ts
+--- a/packages/workflow/src/media-server-refresh.ts
++++ b/packages/workflow/src/media-server-refresh.ts
+@@ -64,5 +64,5 @@
+   // Never follow a redirect with an API key/token attached: a misconfigured or
+   // compromised reverse proxy could bounce the credentialed request elsewhere.
+-  const res = await fetchWithTimeout(url, { ...init, redirect: "error" }, DEFAULT_TIMEOUT_MS);
++  const res = await fetchWithTimeout(url, { ...init, redirect: "error" }, DEFAULT_TIMEOUT_MS,"mediaRefresh");
+   return {
+     ok: res.ok,

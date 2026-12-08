@@ -2,7 +2,7 @@ diff --git a/packages/workflow/src/tmdb-provider.ts b/packages/workflow/src/tmdb
 --- a/packages/workflow/src/tmdb-provider.ts
 +++ b/packages/workflow/src/tmdb-provider.ts
 @@ -1,3 +1,4 @@
-+import {requireServiceEndpoint,externalServicePolicyActive} from "./external-services.js";
++import {requireServiceEndpoint,externalServicePolicyActive,externalServiceFetch} from "./external-services.js";
  import type {
    LatestAiredSource,
    MediaTitle,
@@ -14,7 +14,7 @@ diff --git a/packages/workflow/src/tmdb-provider.ts b/packages/workflow/src/tmdb
 -  const response = await fetch(url, {
 +async function defaultFetchJson(url: string, init: TmdbFetchInit): Promise<unknown> {
 +  await requireServiceEndpoint(["tmdb","tmdbProxy"],url);
-+  const response = await fetch(url, {
++  const response = await externalServiceFetch(["tmdb","tmdbProxy"],url, {
 +    ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
      method: init.method,
      headers: init.headers,
@@ -23,7 +23,7 @@ diff --git a/apps/web/lib/remote-access.ts b/apps/web/lib/remote-access.ts
 --- a/apps/web/lib/remote-access.ts
 +++ b/apps/web/lib/remote-access.ts
 @@ -1,3 +1,4 @@
-+import {serviceRequestBase,serviceAllowed,externalServicePolicyActive} from "@media-track/workflow";
++import {serviceRequestBase,serviceAllowed,externalServicePolicyActive,externalServiceFetch} from "@media-track/workflow";
  import { createHash } from "node:crypto";
  import { hostname as containerHostname } from "node:os";
  import { getConnectBoundEnv, getConnectHostname, getConnectTunnelToken } from "./connect-link-store";
@@ -33,7 +33,7 @@ diff --git a/apps/web/lib/remote-access.ts b/apps/web/lib/remote-access.ts
  async function defaultSendHeartbeat(token: string): Promise<HeartbeatResult> {
 -  const res = await fetch(`${scoutConnectBaseUrl()}/api/instance/status`, {
 +  const base=await serviceRequestBase("connect",scoutConnectBaseUrl());
-+  const res = await fetch(`${base}/api/instance/status`, {
++  const res = await externalServiceFetch("connect",`${base}/api/instance/status`, {
 +    ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
      method: "POST",
      // 契约是 Bearer 头；worker 压根不读 body（大 body 都不会被读取）。
@@ -44,7 +44,7 @@ diff --git a/apps/web/lib/remote-access.ts b/apps/web/lib/remote-access.ts
  async function defaultFetchLastSeenAt(token: string): Promise<string | null> {
 -  const res = await fetch(`${scoutConnectBaseUrl()}/api/instance/meta`, {
 +  const base=await serviceRequestBase("connect",scoutConnectBaseUrl());
-+  const res = await fetch(`${base}/api/instance/meta`, {
++  const res = await externalServiceFetch("connect",`${base}/api/instance/meta`, {
 +    ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
      headers: { authorization: `Bearer ${token}` },
      cache: "no-store",
@@ -65,8 +65,8 @@ diff --git a/apps/web/lib/remote-access.ts b/apps/web/lib/remote-access.ts
    try {
 -    const res = await fetchImpl(`${scoutConnectBaseUrl()}/api/auth/magic`, {
 +    const base=await serviceRequestBase("connect",scoutConnectBaseUrl());
-+    const res = await fetchImpl(`${base}/api/auth/magic`, {
-+      ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
++    const scopedFetch:typeof fetch=(input,init)=>externalServiceFetch("connect",input,init,fetchImpl);
++    const res = await scopedFetch(`${base}/api/auth/magic`, {
        method: "POST",
        headers: { "content-type": "application/json" },
        body: JSON.stringify({ email: trimmed }),
@@ -74,7 +74,7 @@ diff --git a/apps/web/lib/connect-client.ts b/apps/web/lib/connect-client.ts
 --- a/apps/web/lib/connect-client.ts
 +++ b/apps/web/lib/connect-client.ts
 @@ -1,3 +1,4 @@
-+import {serviceRequestBase,externalServicePolicyActive} from "@media-track/workflow";
++import {serviceRequestBase,externalServiceFetch} from "@media-track/workflow";
  import "server-only";
  
  import { scoutConnectBaseUrl } from "./remote-access";
@@ -84,8 +84,8 @@ diff --git a/apps/web/lib/connect-client.ts b/apps/web/lib/connect-client.ts
    try {
 -    response = await (options.fetchImpl ?? fetch)(`${baseUrl(options)}${path}`, {
 +    const base=await serviceRequestBase("connect",baseUrl(options));
-+    response = await (options.fetchImpl ?? fetch)(`${base}${path}`, {
-+      ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
++    const scopedFetch:typeof fetch=(input,init)=>externalServiceFetch("connect",input,init,options.fetchImpl??fetch);
++    response = await scopedFetch(`${base}${path}`, {
        ...init,
        signal: init.signal ?? AbortSignal.timeout(CONNECT_TIMEOUT_MS),
        cache: "no-store",
@@ -93,7 +93,7 @@ diff --git a/apps/web/lib/release-feed-server.ts b/apps/web/lib/release-feed-ser
 --- a/apps/web/lib/release-feed-server.ts
 +++ b/apps/web/lib/release-feed-server.ts
 @@ -1,3 +1,4 @@
-+import {serviceAllowed,serviceRequestBase,externalServicePolicyActive} from "@media-track/workflow";
++import {serviceAllowed,serviceRequestBase,externalServicePolicyActive,externalServiceFetch} from "@media-track/workflow";
  import { compareReleaseTags, parseReleaseNotes, parseReleaseTag, type ReleaseNote } from "./release-version";
  import { normalizeCommit } from "./deployment-update";
  
@@ -114,8 +114,8 @@ diff --git a/apps/web/lib/release-feed-server.ts b/apps/web/lib/release-feed-ser
 -  const response = await fetchImpl(url, {
 +  const base=await serviceRequestBase("updates",`https://api.github.com/repos/${REPO}`);
 +  const target=url.replace(`https://api.github.com/repos/${REPO}`,base);
-+  const response = await fetchImpl(target, {
-+    ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
++  const scopedFetch:typeof fetch=(input,init)=>externalServiceFetch("updates",input,init,fetchImpl);
++  const response = await scopedFetch(target, {
      headers: { "user-agent": "mediary-scout-update-check", accept },
      signal: AbortSignal.timeout(5000),
      cache: "no-store",

@@ -283,7 +283,7 @@ export type CustomReviewFilter="pending"|"matched"|"all";
 export interface CustomReviewRow {
   directoryId:string;fileId:string;path:string;titleHint:string;mediaType:MediaType;
   status:"matched"|"pending"|"missing";reason:string|null;tmdbId:number|null;matchedTitle:string|null;
-  seasonNumber:number|null;episodeNumber:number|null;source:"manual"|"auto"|null;
+  seasonNumber:number|null;episodeNumber:number|null;source:"manual"|"auto"|"nfo"|null;
 }
 export interface CustomReviewPage {items:CustomReviewRow[];total:number;page:number;pageSize:number}
 export async function getCustomMediaReview(accountId:string,storageId:string,filter:CustomReviewFilter,page:number,query:string):Promise<CustomReviewPage> {

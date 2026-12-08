@@ -1,7 +1,7 @@
 import "server-only";
 import pg from "pg";
 import {createHash} from "node:crypto";
-import {externalService,requireServiceEndpoint} from "@media-track/workflow";
+import {externalService,externalServiceFetch} from "@media-track/workflow";
 import {postgresConnectionString} from "../workflow-runtime";
 
 const MAX_CACHE=512*1024*1024,MAX_FILE=8*1024*1024;
@@ -56,8 +56,7 @@ async function download(s:State,size:string,name:string,key:string):Promise<Artw
     const cfg=await externalService("artwork");
     if(!cfg?.enabled)return null;
     const url=cfg.endpoint+"/"+size+"/"+encodeURIComponent(name);
-    await requireServiceEndpoint("artwork",url);
-    const res=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(10000),cache:"no-store"});
+    const res=await externalServiceFetch("artwork",url,{redirect:"error",signal:AbortSignal.timeout(10000),cache:"no-store"});
     const declared=Number(res.headers.get("content-length"));
     if(!res.ok||!res.body||(Number.isFinite(declared)&&declared>MAX_FILE)){
       await res.body?.cancel().catch(()=>undefined);return null;
