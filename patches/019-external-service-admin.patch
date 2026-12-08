@@ -1,0 +1,60 @@
+diff --git a/apps/web/instrumentation.ts b/apps/web/instrumentation.ts
+--- a/apps/web/instrumentation.ts
++++ b/apps/web/instrumentation.ts
+@@ -26,5 +26,7 @@
+ 
+   console.log("[instrumentation] register() — running startup migrations + worker");
+-  const { runStartupMigrations } = await import("./lib/workflow-runtime");
++  const { runStartupMigrations } = await import("./lib/workflow-runtime");
++  const {installInstanceExternalServices}=await import("./lib/external-services");
++  installInstanceExternalServices();
+   await runStartupMigrations();
+   const { startBackgroundWorker } = await import("./lib/background-worker");
+diff --git a/apps/web/app/settings/page.tsx b/apps/web/app/settings/page.tsx
+--- a/apps/web/app/settings/page.tsx
++++ b/apps/web/app/settings/page.tsx
+@@ -37,5 +37,6 @@
+ import { PatrolConcurrencyForm } from "../../components/patrol-concurrency-form";
+ import { PatrolNowButton } from "../../components/patrol-now-button";
+-import { SettingsTabs } from "../../components/settings-tabs";
++import { SettingsTabs } from "../../components/settings-tabs";
++import {ExternalServicesSection} from "../../components/settings/external-services-section";
+ import { PasswordChangeForm } from "../../components/password-change-form";
+ import { AccountAdminPanel } from "../../components/account-admin-panel";
+@@ -167,5 +168,6 @@
+                 </>
+               }
+-              preferences={
++              privacy={<Suspense fallback={null}><ExternalServicesSection /></Suspense>}
++              preferences={
+                 <>
+                   <Suspense fallback={<div className="skeleton skeleton-heading" />}>
+diff --git a/apps/web/lib/settings-tabs-model.ts b/apps/web/lib/settings-tabs-model.ts
+--- a/apps/web/lib/settings-tabs-model.ts
++++ b/apps/web/lib/settings-tabs-model.ts
+@@ -4,5 +4,6 @@
+   { id: "drives", label: "网盘" },
+   { id: "services", label: "资源与服务" },
+-  { id: "preferences", label: "获取偏好" },
++  { id: "privacy", label: "第三方服务" },
++  { id: "preferences", label: "获取偏好" },
+   { id: "patrol", label: "巡检与通知" },
+   { id: "update", label: "更新" },
+@@ -27,5 +28,5 @@
+  * INDEPENDENT: 多用户关时 account 隐藏而 remote 仍可显示；演示站只藏 update。
+  */
+-export const OBSERVED_SETTINGS_TABS = ["account", "remote", "update"] as const;
++export const OBSERVED_SETTINGS_TABS = ["account", "remote", "update", "privacy"] as const;
+ 
+ export type ObservedSettingsTabId = (typeof OBSERVED_SETTINGS_TABS)[number];
+diff --git a/apps/web/components/settings-tabs.tsx b/apps/web/components/settings-tabs.tsx
+--- a/apps/web/components/settings-tabs.tsx
++++ b/apps/web/components/settings-tabs.tsx
+@@ -29,5 +29,6 @@
+   drives: ReactNode;
+   services: ReactNode;
+-  preferences: ReactNode;
++  privacy?: ReactNode;
++  preferences: ReactNode;
+   patrol: ReactNode;
+   update: ReactNode;
