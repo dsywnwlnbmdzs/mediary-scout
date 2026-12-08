@@ -46,7 +46,7 @@ jobs:
       is_latest: ${{ steps.release.outputs.is_latest }}
       build: ${{ steps.check.outputs.build }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Resolve official stable release and commit
@@ -82,7 +82,7 @@ jobs:
           esac
           printf 'image=%s\ntag=%s-patch.%s%s\nupstream_tag=%s\nsha=%s\npatch_sha=%s\nis_latest=%s\nready=%s\nchannel=%s\n' "$image" "$tag" "$patch_version" "$suffix" "$tag" "$sha" "$GITHUB_SHA" "$is_latest" "$ready" "$channel" >> "$GITHUB_OUTPUT"
           printf 'Building official %s (%s)\n' "$tag" "$sha"
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -132,12 +132,12 @@ jobs:
       packages: write
     steps:
       - name: Checkout extension revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           path: extension
           persist-credentials: false
       - name: Checkout exact upstream release commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: fancydirty/mediary-scout
           ref: ${{ needs.resolve.outputs.sha }}
@@ -145,7 +145,7 @@ jobs:
           persist-credentials: false
       - name: Apply extension and fail on patch conflicts
         run: bash extension/scripts/apply-patches.sh upstream
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '22'
       - name: Compile workflow and run extension tests
@@ -154,9 +154,9 @@ jobs:
           npm ci
           npm run build:workflow
           npx vitest run packages/workflow/tests/custom-media-library.test.ts packages/workflow/tests/custom-media-library-catalog.test.ts packages/workflow/tests/custom-media-library-paging.test.ts
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4.4.1
       - name: Build native image for smoke testing
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7.4.0
         with:
           context: upstream
           platforms: linux/${{ matrix.arch }}
@@ -221,7 +221,7 @@ jobs:
           grep -Fq '请先绑定115或夸克网盘' /tmp/enhanced-settings.html
           [[ "$(docker exec smoke-db psql -U mediatrack -d mediatrack -tAc "SELECT to_regclass('public.custom_media_library_snapshots') IS NOT NULL AND to_regclass('public.custom_media_scan_jobs') IS NOT NULL AND to_regclass('public.custom_media_scan_config') IS NOT NULL")" == t ]]
           bash extension/scripts/smoke-custom-media.sh
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -247,7 +247,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
