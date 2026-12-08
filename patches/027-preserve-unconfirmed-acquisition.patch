@@ -133,7 +133,7 @@ diff --git a/packages/workflow/src/acquisition-v2/sandbox.ts b/packages/workflow
 +    const present = new Set(tree.map((file) => file.id));
 +    if (this.preserveUnconfirmedStaging && input.directory === "staging" && !this.isMovieRun() && !this.isCoverageMet()) {
 +      const requested = new Set(input.fileIds);
-+      const media = tree.filter((file) => requested.has(file.id) && (file.isVideo || file.isSubtitle));
++      const media = tree.filter((file) => requested.has(file.id) && this.materializedBy.has(file.id) && (file.isVideo || file.isSubtitle));
 +      if (media.length > 0) {
 +        this.recordExternalAuditEvent({ type: "staging_delete_guarded", message: `已阻止删除 ${media.length} 个待核验媒体文件；本次获取尚未完成`, data: { fileCount: media.length } });
 +        throw new Error("SANDBOX_STAGING_REVIEW_REQUIRED: incomplete coverage; do not delete staged videos/subtitles. Move and confirm verified episodes; leave ambiguous files in staging and finish for review.");
@@ -214,7 +214,7 @@ diff --git a/packages/workflow/src/acquisition-v2/orchestrator.ts b/packages/wor
 +  const sandbox = new TaskSandbox({
 +    provider,
 +    storage,
-+    preserveUnconfirmedStaging: request.target.kind === "tv" && !userRequest,
++    preserveUnconfirmedStaging: request.target.kind === "tv" && !userRequest && !request.stagingRecovery,
      // The agent names aliases, never urls. Two PanSou titles of one share only
      // meet here, via the registry the provider recorded them under.
      linkOf: (id) => resourceLinkKey(String(registry.get(id)?.providerPayload?.["url"] ?? "")),
@@ -274,7 +274,7 @@ diff --git a/packages/workflow/src/acquisition-v2/task-agents.ts b/packages/work
      sandbox,
      model,
 -    system: buildTvAnimeSystemPrompt(promptOptions),
-+    system: buildTvAnimeSystemPrompt(promptOptions) + "\n\nAutomatic TV/anime safety override: when coverage is incomplete, do not delete or discard potentially useful staged videos/subtitles. Move and mark only verified files, leave unresolved files in staging for review, then finish. Unconfirmed admission is NOT evidence of a bad share. Do not repeatedly retry a refused cleanup.",
++    system: buildTvAnimeSystemPrompt(promptOptions) + (promptOptions.stagingRecovery || promptOptions.userRequests ? "" : "\n\nAutomatic TV/anime safety override: when coverage is incomplete, do not delete or discard potentially useful staged videos/subtitles. Move and mark only verified files, leave unresolved files in staging for review, then finish. Unconfirmed admission is NOT evidence of a bad share. Do not repeatedly retry a refused cleanup."),
      prompt,
      ...(promptOptions.stagingRecovery ? { stagingRecovery: true } : {}),
      ...(promptOptions.storageProvider === undefined ? {} : { storageProvider: promptOptions.storageProvider }),

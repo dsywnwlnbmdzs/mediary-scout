@@ -1,0 +1,24 @@
+diff --git a/packages/workflow/tests/staging-kept-unmoved.test.ts b/packages/workflow/tests/staging-kept-unmoved.test.ts
+--- a/packages/workflow/tests/staging-kept-unmoved.test.ts
++++ b/packages/workflow/tests/staging-kept-unmoved.test.ts
+@@ -360,5 +360,5 @@
+     expect(stagingKeptAuditEvent(kept[0]!).type).toBe("staging_kept_unmoved_files");
+     expect(stagingKeptAuditEvent(kept[0]!).message).toBe(
+-      "staging 目录里还有 14 个移动失败、没进季目录的文件，已保留不删：stg",
++      "staging 目录里还有 14 个待核验或移动失败的文件，已保留不删：stg",
+     );
+   });
+@@ -404,5 +404,5 @@
+     expect(kept).toHaveLength(1);
+     expect(result.auditEvents.some((event) => event.type === "staging_leaked" || event.type === "staging_cleanup_unverified")).toBe(false);
+-    expect(kept[0]?.message).toContain("1 个移动失败");
++    expect(kept[0]?.message).toContain("1 个待核验或移动失败");
+     expect(kept[0]?.data).toMatchObject({
+       fileCount: 1,
+@@ -644,5 +644,5 @@
+       (item: { type: string }) => item.type === "staging_kept_unmoved_files",
+     );
+-    expect(event?.message).toBe("staging 目录里还有 14 个移动失败、没进季目录的文件，已保留不删：stg");
++    expect(event?.message).toBe("staging 目录里还有 14 个待核验或移动失败的文件，已保留不删：stg");
+     expect(event?.data).toEqual({ stagingDirectoryId: "stg", showDirectoryId: "show", fileCount: 14 });
+   });

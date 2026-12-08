@@ -459,7 +459,7 @@ diff --git a/packages/workflow/src/postgres.ts b/packages/workflow/src/postgres.
 +        "SELECT payload FROM workflow_runs WHERE id = $1 FOR UPDATE",
 +        [workflowRunId],
 +      );
-+      if (!run || run.status !== "running") {
++      if (!run || (progress.details && run.status !== "running")) {
 +        return;
 +      }
 +      const previousPercent = run.progress?.percent ?? 0;
@@ -493,7 +493,7 @@ diff --git a/packages/workflow/src/repository.ts b/packages/workflow/src/reposit
 -  }
 +  async updateWorkflowRunProgress(workflowRunId: string, progress: WorkflowRunProgress): Promise<void> {
 +    const stored = this.workflowRuns.get(workflowRunId);
-+    if (!stored || stored.workflowRun.status !== "running") {
++    if (!stored || (progress.details && stored.workflowRun.status !== "running")) {
 +      return;
 +    }
 +    const previousPercent = stored.workflowRun.progress?.percent ?? 0;
