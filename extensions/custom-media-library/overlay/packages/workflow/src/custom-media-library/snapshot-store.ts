@@ -48,6 +48,36 @@ export class CustomMediaSnapshotStore {
     );
     return result.rows[0]?.snapshot ?? null;
   }
+  /** Re-identification updates only pending file metadata. It does not change
+   * scan time, root membership, missing flags, or any previously matched row.
+   * The caller holds the same per-drive advisory lock as scan/manual matching. */
+  async refreshPending(snapshot:CustomLibrarySnapshot,db:Pick<Pool,"query">=this.pool):Promise<boolean> {
+    const root=snapshot.root;
+    const files=snapshot.files;
+    const resolutions=snapshot.resolutions??[];
+    const ids=new Set(files.map(f=>f.fileId));
+    if(!files.length)return true;
+    if(ids.size!==files.length||resolutions.length!==files.length||
+      new Set(resolutions.map(r=>r.fileId)).size!==ids.size||resolutions.some(r=>!ids.has(r.fileId))){
+      throw Error("CUSTOM_MEDIA_INVALID_PENDING_REFRESH");
+    }
+    await this.ensureSchema();
+    const result=await db.query(
+      "UPDATE custom_media_library_snapshots s SET snapshot=jsonb_set(jsonb_set(s.snapshot,'{files}', "+
+      "(SELECT COALESCE(jsonb_agg(COALESCE(n.value,f.value) ORDER BY f.ord),'[]'::jsonb) "+
+      "FROM jsonb_array_elements(s.snapshot->'files') WITH ORDINALITY f(value,ord) "+
+      "LEFT JOIN jsonb_array_elements($4::jsonb) n(value) ON n.value->>'fileId'=f.value->>'fileId'),true), "+
+      "'{resolutions}', COALESCE((SELECT jsonb_agg(r.value) FROM jsonb_array_elements(COALESCE(s.snapshot->'resolutions','[]'::jsonb)) r(value) "+
+      "WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements($5::jsonb) n(value) WHERE n.value->>'fileId'=r.value->>'fileId')),'[]'::jsonb) || $5::jsonb,true) "+
+      "WHERE s.account_id=$1 AND s.storage_id=$2 AND s.directory_id=$3 AND s.scanned_at=$6::timestamptz "+
+      "AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(s.snapshot->'resolutions','[]'::jsonb)) r(value) "+
+      "JOIN jsonb_array_elements($5::jsonb) n(value) ON n.value->>'fileId'=r.value->>'fileId' WHERE r.value->>'status'='matched') "+
+      "AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements($4::jsonb) n(value) WHERE NOT EXISTS "+
+      "(SELECT 1 FROM jsonb_array_elements(s.snapshot->'files') f(value) WHERE f.value->>'fileId'=n.value->>'fileId'))",
+      [root.accountId,root.storageId,root.directoryId,JSON.stringify(files),JSON.stringify(resolutions),snapshot.scannedAt],
+    );
+    return result.rowCount===1;
+  }
   /** Atomically replace one verified resolution, without replacing the rest of
    * the snapshot. Caller holds the per-drive scan lock and has verified TMDB. */
   async setManualResolution(root:Pick<CustomLibraryRoot,"accountId"|"storageId"|"directoryId">,resolution:Extract<import("./resolve.js").CustomMediaResolution,{status:"matched"}>,db:Pick<Pool,"query">=this.pool):Promise<boolean> {

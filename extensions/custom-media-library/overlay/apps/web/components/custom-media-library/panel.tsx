@@ -30,6 +30,12 @@ export function CustomMediaPanel({drives}:{drives:CustomMediaDriveView[]}) {
           catch{setMessage("扫描请求失败。");}})}>
         {d.job?.status==="running"?"正在扫描":"扫描媒体库"}
       </button>
+      {d.libraries.some(lib=>lib.pending>0)?<button type="button" className="secondary-button" style={{marginLeft:8,marginTop:8}}
+        disabled={pending||!d.active||d.job?.status==="running"}
+        onClick={()=>startTransition(async()=>{try{const result=await startCustomMediaScanAction(d.id,"rematch");setMessage(result.message);router.refresh();}
+          catch{setMessage("重新识别请求失败。");}})}>
+        重新识别待匹配
+      </button>:null}
       <form key={d.id+":"+d.autoScan+":"+d.intervalMinutes} style={{marginTop:12,display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}} onSubmit={event=>{
         event.preventDefault();const data=new FormData(event.currentTarget);
         startTransition(async()=>{try{const result=await setCustomMediaScheduleAction(d.id,data.get("enabled")==="on",Number(data.get("minutes")));setMessage(result.message);router.refresh();}catch{setMessage("保存失败。");}});

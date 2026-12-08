@@ -2,7 +2,7 @@ import "server-only";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
 import {
-  CustomMediaSnapshotStore, CustomMediaCheckpointStore, discoverCustomLibraryRoots, scanCustomLibrary, resolveCustomLibrarySnapshot,
+  CustomMediaSnapshotStore, CustomMediaCheckpointStore, discoverCustomLibraryRoots, scanCustomLibrary, resolveCustomLibrarySnapshot, pendingCustomMediaSnapshot,
   createTmdbMetadataProvider, createTmdbSearchProvider, prepareMovieTarget, prepareSeriesTarget,
   projectCustomMedia, emptyCustomMediaProjection, withCustomMediaCatalog, parseEmbyItemId,
   type CustomMediaReader, type CustomLibrarySnapshot, type CustomMetadataReader, type CustomMediaProjection,
@@ -79,7 +79,7 @@ export async function getCustomMediaStatus(accountId:string):Promise<CustomMedia
   });
 }
 
-export async function startCustomMediaScan(accountId:string,storageId:string):Promise<{ok:boolean;message:string}> {
+export async function startCustomMediaScan(accountId:string,storageId:string,mode:"scan"|"rematch"="scan"):Promise<{ok:boolean;message:string}> {
   if(isUpdateInProgress()) return {ok:false,message:"正在更新，请稍后扫描。"};
   const repo=getWorkflowRepository();
   const drive=(await repo.listConnectedStorages(accountId)).find(d=>d.id===storageId && supported(d.provider) && d.status==="active");
@@ -117,9 +117,6 @@ export async function startCustomMediaScan(accountId:string,storageId:string):Pr
   void whileInFlight(async()=>{
     try {
       if(isUpdateInProgress())throw Error("CUSTOM_MEDIA_UPDATE_HOLD");
-      const nativeDirectoryIds=[drive.rootCid,drive.moviesCid,drive.tvCid,drive.animeCid].filter((cid):cid is string=>Boolean(cid));
-      const roots=await discoverCustomLibraryRoots({reader:readonlyReader(createScanExecutorForStorage(drive)),accountId,storageId,
-        accountRootId:"0",nativeDirectoryIds});
       const accesses=await getTmdbAccesses(getAccountScopedSettings(accountId));
       const metadata=createTmdbMetadataProvider(accesses);
       const search=createTmdbSearchProvider(accesses,{tvDetailsLimit:0});
@@ -129,6 +126,28 @@ export async function startCustomMediaScan(accountId:string,storageId:string):Pr
           ? {...await prepareMovieTarget({tmdbId,qualityPreference:"4K",metadataProvider:metadata}),seasons:[]}
           : prepareSeriesTarget({tmdbId,qualityPreference:"4K",metadataProvider:metadata}),
       };
+      if(mode==="rematch"){
+        const snapshots=(await s.store.list(accountId)).filter(snap=>snap.root.storageId===storageId);
+        let attempted=0,matched=0;
+        for(const prior of snapshots){
+          abort.signal.throwIfAborted();
+          const pending=pendingCustomMediaSnapshot(prior);
+          if(!pending.files.length)continue;
+          await update("running","重新识别 "+prior.root.name,0,pending.files.length);
+          const resolved=await resolveCustomLibrarySnapshot({snapshot:pending,reader:metadataReader,signal:abort.signal,
+            onProgress:(done,total)=>update("running","重新识别 "+prior.root.name,done,total)});
+          abort.signal.throwIfAborted();
+          const current=(await repo.listConnectedStorages(accountId)).find(d=>d.id===storageId&&d.status==="active"&&d.providerUid===drive.providerUid);
+          if(!current)throw Error("CUSTOM_MEDIA_STORAGE_CHANGED");
+          if(!await s.store.refreshPending(resolved,client))throw Error("CUSTOM_MEDIA_INDEX_CHANGED");
+          attempted+=pending.files.length;matched+=resolved.resolutions?.filter(r=>r.status==="matched").length??0;
+        }
+        await update("completed","重新识别完成 · 新匹配 "+matched+" 个，仍待识别 "+(attempted-matched)+" 个",attempted,attempted);
+        return;
+      }
+      const nativeDirectoryIds=[drive.rootCid,drive.moviesCid,drive.tvCid,drive.animeCid].filter((cid):cid is string=>Boolean(cid));
+      const roots=await discoverCustomLibraryRoots({reader:readonlyReader(createScanExecutorForStorage(drive)),accountId,storageId,
+        accountRootId:"0",nativeDirectoryIds});
       let awaitingEmpty=0;
       for(const root of roots) {
         abort.signal.throwIfAborted();
@@ -159,11 +178,11 @@ export async function startCustomMediaScan(accountId:string,storageId:string):Pr
     } catch(error) {
       // No cloud URLs, credentials or upstream payloads in the client-facing status.
       const message=error instanceof Error?error.message:"";
-      const stage=message.startsWith("CUSTOM_MEDIA_DIRECTORY_NOT_UNIQUE")?"目录不存在或名称重复":message.startsWith("CUSTOM_MEDIA_SCAN_LIMIT")?"扫描达到安全上限，旧索引已保留":message.includes("ROOT_CHANGED_DURING_SCAN")?"扫描期间目录发生变化，请重新扫描":message.includes("INCOMPLETE_LIST")||message.includes("DUPLICATE")?"网盘清单不完整，已保护旧索引":"扫描中断，重试时优先恢复已完成的目录";
+      const stage=mode==="rematch"?"重新识别中断，已保留有效索引":message.startsWith("CUSTOM_MEDIA_DIRECTORY_NOT_UNIQUE")?"目录不存在或名称重复":message.startsWith("CUSTOM_MEDIA_SCAN_LIMIT")?"扫描达到安全上限，旧索引已保留":message.includes("ROOT_CHANGED_DURING_SCAN")?"扫描期间目录发生变化，请重新扫描":message.includes("INCOMPLETE_LIST")||message.includes("DUPLICATE")?"网盘清单不完整，已保护旧索引":"扫描中断，重试时优先恢复已完成的目录";
       await update("failed",stage,0,0).catch(()=>undefined);
     } finally {clearInterval(heartbeat);await unlock().catch(()=>undefined);}
   });
-  return {ok:true,message:"已开始只读扫描。"};
+  return {ok:true,message:mode==="rematch"?"已开始重新识别待匹配文件，不重新扫盘。":"已开始只读扫描。"};
 }
 
 /** DB-only reads on normal web / playback requests; never scan cloud storage here. */

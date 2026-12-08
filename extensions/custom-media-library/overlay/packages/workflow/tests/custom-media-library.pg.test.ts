@@ -57,3 +57,32 @@ d("Custom scan checkpoint persistence",()=>{
     }
   },10000);
 });
+
+d("Re-identify a persisted pending subset",()=>{
+  it("preserves scan time, other matches, membership and concurrent missing flags",async()=>{
+    const pool=new pg.Pool({connectionString});
+    const store=new CustomMediaSnapshotStore(pool);
+    const accountId="custom_rematch_"+randomUUID(),root={accountId,storageId:"s115",directoryId:"root",mediaType:"movie" as const,name:"电影"};
+    const file:CustomMediaFile={fileId:"pending",directoryId:"parent",path:"Example.mkv",name:"Example.mkv",sizeBytes:1,titleHint:"Wrong",yearHint:null,tmdbIdHint:null,seasonNumber:1,episodeNumber:1,quality:null};
+    const title:MediaTitle={id:"tmdb_movie_42",tmdbId:42,type:"movie",title:"Example",originalTitle:"Example",year:2024,aliases:[]};
+    const matched={fileId:"already",status:"matched" as const,source:"manual" as const,details:{title,seasons:[]}};
+    const snap:CustomLibrarySnapshot={root,scannedAt:"2026-11-29T00:00:00Z",directories:2,files:[file,{...file,fileId:"already"}],resolutions:[{fileId:"pending",status:"pending",reason:"no_match"},matched]};
+    try{
+      await store.save(snap);
+      const subset:CustomLibrarySnapshot={root,scannedAt:snap.scannedAt,directories:2,files:[{...file,titleHint:"Example"}],
+        resolutions:[{fileId:"pending",status:"matched",details:{title,seasons:[]}}]};
+      await store.markFileMissing(root,"already");
+      expect(await store.refreshPending(subset)).toBe(true);
+      const updated=await store.get(root);
+      expect(updated?.scannedAt).toBe(snap.scannedAt);
+      expect(updated?.files.map(f=>f.fileId)).toEqual(["pending","already"]);
+      expect(updated?.files[0]?.titleHint).toBe("Example");
+      expect(updated?.resolutions).toContainEqual(matched);
+      expect(updated?.missingFileIds).toEqual(["already"]);
+      expect(await store.refreshPending(subset)).toBe(false);
+    }finally{
+      await pool.query("DELETE FROM custom_media_library_snapshots WHERE account_id=$1",[accountId]).catch(()=>undefined);
+      await pool.end();
+    }
+  },10000);
+});

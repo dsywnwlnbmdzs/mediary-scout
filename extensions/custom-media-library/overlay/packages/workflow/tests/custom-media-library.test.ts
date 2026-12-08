@@ -225,3 +225,21 @@ describe("real-world organized media filenames",()=>{
     expect(ambiguous.resolutions?.[0]).toMatchObject({status:"pending",reason:"episode_not_in_metadata"});
   });
 });
+
+import {pendingCustomMediaSnapshot} from "../src/custom-media-library/scanner.js";
+describe("retry pending metadata without scanning cloud",()=>{
+  it("reparses old pending paths but excludes existing matches and missing files",()=>{
+    const file=parseCustomMediaFile({mediaType:"movie",relativeDirectory:["侏罗纪公园（系列）"],directoryId:"d",file:mk("侏罗纪世界 (2015).iso","pending")})!;
+    const stale={...file,titleHint:"侏罗纪公园（系列）",yearHint:null};
+    const title:CustomTitleDetails["title"]={id:"tmdb_movie_42",tmdbId:42,type:"movie",title:"Existing",originalTitle:"Existing",year:2024,aliases:[]};
+    const snapshot={root,scannedAt:"2026-11-29T00:00:00Z",directories:3,
+      files:[stale,{...stale,fileId:"matched"},{...stale,fileId:"missing"}],
+      resolutions:[{fileId:"pending",status:"pending" as const,reason:"no_match" as const},{fileId:"matched",status:"matched" as const,details:{title,seasons:[]}}],
+      missingFileIds:["missing"]};
+    const pending=pendingCustomMediaSnapshot(snapshot);
+    expect(pending.scannedAt).toBe(snapshot.scannedAt);
+    expect(pending.files).toHaveLength(1);
+    expect(pending.files[0]).toMatchObject({fileId:"pending",titleHint:"侏罗纪世界",yearHint:2015});
+    expect(snapshot.files[0]!.titleHint).toBe("侏罗纪公园（系列）");
+  });
+});

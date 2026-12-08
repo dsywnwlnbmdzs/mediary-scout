@@ -5,12 +5,12 @@ import { requireAuthenticatedAccountId } from "../lib/workflow-runtime";
 import { startCustomMediaScan, setCustomMediaSchedule, getCustomMediaReview, searchCustomMediaMatches, manuallyMatchCustomMedia, type CustomReviewFilter, type CustomManualMatchInput } from "../lib/custom-media-library/service";
 import type { MediaType } from "@media-track/workflow";
 
-export async function startCustomMediaScanAction(storageId:string):Promise<{ok:boolean;message:string}> {
+export async function startCustomMediaScanAction(storageId:string,mode:"scan"|"rematch"="scan"):Promise<{ok:boolean;message:string}> {
   assertNotDemo();
   const accountId=await requireAuthenticatedAccountId();
-  if(typeof storageId!=="string" || storageId.length>256) return {ok:false,message:"无效网盘。"};
+  if(typeof storageId!=="string" || storageId.length>256 || !["scan","rematch"].includes(mode)) return {ok:false,message:"无效网盘。"};
   try {
-    const result=await startCustomMediaScan(accountId,storageId);
+    const result=await startCustomMediaScan(accountId,storageId,mode);
     revalidatePath("/settings");
     return result;
   } catch {

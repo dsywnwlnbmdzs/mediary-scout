@@ -209,6 +209,20 @@ export function parseCustomMediaFile(input: {
     sizeBytes:input.file.sizeBytes,seasonNumber,episodeNumber,quality,...(seasonFromMetadata?{seasonFromMetadata:true}:{})};
 }
 
+/** Reparse only unresolved, non-missing files from the persisted inventory.
+ * This path must never list the cloud or infer that a file disappeared. */
+export function pendingCustomMediaSnapshot(snapshot:CustomLibrarySnapshot):CustomLibrarySnapshot {
+  const matched=new Set((snapshot.resolutions??[]).filter(r=>r.status==="matched").map(r=>r.fileId));
+  const missing=new Set(snapshot.missingFileIds??[]);
+  const files=snapshot.files.filter(f=>!matched.has(f.fileId)&&!missing.has(f.fileId)).map(f=>{
+    const parts=f.path.split("/");
+    if(parts.pop()!==f.name)return f;
+    return parseCustomMediaFile({mediaType:snapshot.root.mediaType,relativeDirectory:parts,directoryId:f.directoryId,
+      file:{path:f.name,providerFileId:f.fileId,sizeBytes:f.sizeBytes}})??f;
+  });
+  return {root:snapshot.root,scannedAt:snapshot.scannedAt,directories:snapshot.directories,files};
+}
+
 export interface CustomDirectoryListing {
   files:PackageTreeFile[];
   directories:Array<{id:string;name:string}>;
