@@ -61,7 +61,7 @@ export function editExternalService(id:ExternalServiceId,prior:ExternalServiceCo
   if(input.enabled&&id!=="mediaRefresh"&&!endpoint)throw Error("启用前请填写 API 地址");
   // Changing URL never silently sends a previously saved credential to a new host.
   const secret=input.clearSecret?"":key||(endpoint===prior.endpoint?prior.secret:"");
-  const definition: {secretLabel?:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[id];
+  const definition: {label:string;endpoint:string;secretLabel?:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[id];
   if(input.enabled&&definition.secretLabel&&!secret&&id!=="llm")throw Error("启用前请填写凭据");
   if(input.enabled&&id==="llm"&&!model)throw Error("启用前请填写模型名称");
   return {enabled:input.enabled===true,endpoint,secret,model};
@@ -96,4 +96,13 @@ export async function requireServiceEndpoint(ids:ExternalServiceId|readonly Exte
   const choices=typeof ids==="string"?[ids]:ids;
   for(const id of choices){const cfg=await externalService(id);if(cfg?.enabled&&serviceEndpointContains(cfg.endpoint,target))return;}
   throw Error("EXTERNAL_SERVICE_DISABLED");
+}
+
+/** Preserve the injected standalone adapter behavior, but never permit a
+ * disabled service in the instrumented web process. */
+export async function serviceRequestBase(id:ExternalServiceId,legacy:string):Promise<string>{
+  const cfg=await externalService(id);
+  if(!cfg)return legacy;
+  if(!cfg.enabled||!cfg.endpoint)throw Error("EXTERNAL_SERVICE_DISABLED");
+  return cfg.endpoint;
 }

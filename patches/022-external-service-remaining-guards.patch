@@ -1,0 +1,239 @@
+diff --git a/packages/workflow/src/tmdb-provider.ts b/packages/workflow/src/tmdb-provider.ts
+--- a/packages/workflow/src/tmdb-provider.ts
++++ b/packages/workflow/src/tmdb-provider.ts
+@@ -1,3 +1,4 @@
++import {requireServiceEndpoint,externalServicePolicyActive} from "./external-services.js";
+ import type {
+   LatestAiredSource,
+   MediaTitle,
+@@ -648,8 +649,10 @@
+  *  hop in the chain, so patience here delays only the error path, not a fallback. */
+ const TMDB_PROXY_TIMEOUT_MS = 12000;
+ 
+-async function defaultFetchJson(url: string, init: TmdbFetchInit): Promise<unknown> {
+-  const response = await fetch(url, {
++async function defaultFetchJson(url: string, init: TmdbFetchInit): Promise<unknown> {
++  await requireServiceEndpoint(["tmdb","tmdbProxy"],url);
++  const response = await fetch(url, {
++    ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
+     method: init.method,
+     headers: init.headers,
+     signal: AbortSignal.timeout(init.timeoutMs ?? TMDB_DIRECT_TIMEOUT_MS),
+diff --git a/apps/web/lib/remote-access.ts b/apps/web/lib/remote-access.ts
+--- a/apps/web/lib/remote-access.ts
++++ b/apps/web/lib/remote-access.ts
+@@ -1,3 +1,4 @@
++import {serviceRequestBase,serviceAllowed,externalServicePolicyActive} from "@media-track/workflow";
+ import { createHash } from "node:crypto";
+ import { hostname as containerHostname } from "node:os";
+ import { getConnectBoundEnv, getConnectHostname, getConnectTunnelToken } from "./connect-link-store";
+@@ -94,7 +95,9 @@
+ /** 心跳一次。契约里 204=ok,401=unauthorized(token 不是我们发的),
+  *  其余状态码/网络错误=unreachable。 */
+ async function defaultSendHeartbeat(token: string): Promise<HeartbeatResult> {
+-  const res = await fetch(`${scoutConnectBaseUrl()}/api/instance/status`, {
++  const base=await serviceRequestBase("connect",scoutConnectBaseUrl());
++  const res = await fetch(`${base}/api/instance/status`, {
++    ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
+     method: "POST",
+     // 契约是 Bearer 头；worker 压根不读 body（大 body 都不会被读取）。
+     headers: { authorization: `Bearer ${token}` },
+@@ -149,7 +152,9 @@
+  * 容器可以先发，worker 后发，中间不出错。
+  */
+ async function defaultFetchLastSeenAt(token: string): Promise<string | null> {
+-  const res = await fetch(`${scoutConnectBaseUrl()}/api/instance/meta`, {
++  const base=await serviceRequestBase("connect",scoutConnectBaseUrl());
++  const res = await fetch(`${base}/api/instance/meta`, {
++    ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
+     headers: { authorization: `Bearer ${token}` },
+     cache: "no-store",
+     signal: AbortSignal.timeout(HEARTBEAT_TIMEOUT_MS),
+@@ -179,7 +184,8 @@
+    */
+   fetchLastSeenAt?: (token: string) => Promise<string | null>;
+ }): Promise<RemoteAccessState> {
+-  const token = opts.token?.trim();
++  if(!(await serviceAllowed("connect")))return {kind:"not_provisioned"};
++  const token = opts.token?.trim();
+   if (!token) {
+     // 未开通就没身份可报——此处**必须**在心跳之前返回。
+     return { kind: "not_provisioned" };
+@@ -376,7 +382,9 @@
+     return { ok: false, message: "请输入一个有效的邮箱地址。" };
+   }
+   try {
+-    const res = await fetchImpl(`${scoutConnectBaseUrl()}/api/auth/magic`, {
++    const base=await serviceRequestBase("connect",scoutConnectBaseUrl());
++    const res = await fetchImpl(`${base}/api/auth/magic`, {
++      ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
+       method: "POST",
+       headers: { "content-type": "application/json" },
+       body: JSON.stringify({ email: trimmed }),
+diff --git a/apps/web/lib/connect-client.ts b/apps/web/lib/connect-client.ts
+--- a/apps/web/lib/connect-client.ts
++++ b/apps/web/lib/connect-client.ts
+@@ -1,3 +1,4 @@
++import {serviceRequestBase,externalServicePolicyActive} from "@media-track/workflow";
+ import "server-only";
+ 
+ import { scoutConnectBaseUrl } from "./remote-access";
+@@ -194,7 +195,9 @@
+ ): Promise<RequestSuccess | ConnectFailure> {
+   let response: Response;
+   try {
+-    response = await (options.fetchImpl ?? fetch)(`${baseUrl(options)}${path}`, {
++    const base=await serviceRequestBase("connect",baseUrl(options));
++    response = await (options.fetchImpl ?? fetch)(`${base}${path}`, {
++      ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
+       ...init,
+       signal: init.signal ?? AbortSignal.timeout(CONNECT_TIMEOUT_MS),
+       cache: "no-store",
+diff --git a/apps/web/lib/release-feed-server.ts b/apps/web/lib/release-feed-server.ts
+--- a/apps/web/lib/release-feed-server.ts
++++ b/apps/web/lib/release-feed-server.ts
+@@ -1,3 +1,4 @@
++import {serviceAllowed,serviceRequestBase,externalServicePolicyActive} from "@media-track/workflow";
+ import { compareReleaseTags, parseReleaseNotes, parseReleaseTag, type ReleaseNote } from "./release-version";
+ import { normalizeCommit } from "./deployment-update";
+ 
+@@ -61,7 +62,8 @@
+   head: string,
+   fetchImpl: typeof fetch = fetch,
+ ): Promise<CommitRelation | null> {
+-  const key = `${base}...${head}`;
++  if(!(await serviceAllowed("updates")))return null;
++  const key = `${base}...${head}`;
+   const hit = relationCache.get(key);
+   if (hit && Date.now() - hit.at < (hit.relation ? OK_TTL_MS : FAIL_TTL_MS)) return hit.relation;
+   const running = relationInFlight.get(key);
+@@ -92,7 +94,10 @@
+   url: string,
+   accept = "application/vnd.github+json",
+ ): Promise<string | null> {
+-  const response = await fetchImpl(url, {
++  const base=await serviceRequestBase("updates",`https://api.github.com/repos/${REPO}`);
++  const target=url.replace(`https://api.github.com/repos/${REPO}`,base);
++  const response = await fetchImpl(target, {
++    ...(externalServicePolicyActive()?{redirect:"error" as const}:{}),
+     headers: { "user-agent": "mediary-scout-update-check", accept },
+     signal: AbortSignal.timeout(5000),
+     cache: "no-store",
+@@ -101,7 +106,8 @@
+ }
+ 
+ /** Newest first. Failure-tolerant: an offline instance gets [] (and does not retry for 5 minutes). */
+-export async function fetchReleaseFeed(fetchImpl: typeof fetch = fetch): Promise<ReleaseEntry[]> {
++export async function fetchReleaseFeed(fetchImpl: typeof fetch = fetch): Promise<ReleaseEntry[]> {
++  if(!(await serviceAllowed("updates")))return [];
+   if (cache && Date.now() - cache.at < cache.ttl) return cache.feed;
+   if (feedInFlight) return feedInFlight;
+   const started = generation;
+@@ -152,7 +158,8 @@
+  *  before the assets finish uploading.
+  *  An hour only when both installers came back; five minutes otherwise, so the upload window
+  *  is not hidden for an hour. */
+-export async function fetchLatestDesktopRelease(fetchImpl: typeof fetch = fetch): Promise<DesktopRelease | null> {
++export async function fetchLatestDesktopRelease(fetchImpl: typeof fetch = fetch): Promise<DesktopRelease | null> {
++  if(!(await serviceAllowed("updates")))return null;
+   if (desktopCache && Date.now() - desktopCache.at < desktopCache.ttl) return desktopCache.release;
+   if (desktopInFlight) return desktopInFlight;
+   const started = generation;
+diff --git a/apps/web/app/update-actions.ts b/apps/web/app/update-actions.ts
+--- a/apps/web/app/update-actions.ts
++++ b/apps/web/app/update-actions.ts
+@@ -1,5 +1,6 @@
+ "use server";
+ 
++import {externalServicePolicyActive} from "@media-track/workflow";
+ import { isDemoMode } from "../lib/demo-mode";
+ import { isAutoUpdateTime } from "../lib/auto-update-schedule";
+ import { invalidateReleaseFeedCache } from "../lib/release-feed-server";
+@@ -25,7 +25,8 @@
+ }> {
+   if (isDemoMode() || !(await resolveCurrentIsOwner()))
+     return { ok: false, message: "没有权限。", reason: "denied" };
+-  // Only the release the view itself offers — never an arbitrary string from the client,
++  if(externalServicePolicyActive())return {ok:false,message:"增强版请使用已验证的镜像手动升级。",reason:"denied"};
++  // Only the release the view itself offers — never an arbitrary string from the client,
+   // and never an older tag (that would be a downgrade).
+   const offered = (await loadUpdateView()).available?.tag;
+   if (!offered || offered !== tag) return { ok: false, message: REASON_TEXT.bad_tag, reason: "stale" };
+@@ -45,7 +46,8 @@
+ /** The 「每天自动更新」 switch and its hour, whole hours in Beijing time. */
+ export async function saveAutoUpdateAction(enabled: boolean, time: string): Promise<{ ok: boolean; message: string }> {
+   if (isDemoMode() || !(await resolveCurrentIsOwner())) return { ok: false, message: "没有权限。" };
+-  if (!isAutoUpdateTime(time)) return { ok: false, message: "时间只能选整点。" };
++  if(enabled&&externalServicePolicyActive())return {ok:false,message:"增强版不启用原版自动更新器。"};
++  if (!isAutoUpdateTime(time)) return { ok: false, message: "时间只能选整点。" };
+   const { getWorkflowRepository, AUTO_UPDATE_ENABLED_SETTING_KEY, AUTO_UPDATE_TIME_SETTING_KEY } = await import(
+     "../lib/workflow-runtime"
+   );
+diff --git a/packages/workflow/src/notify.ts b/packages/workflow/src/notify.ts
+--- a/packages/workflow/src/notify.ts
++++ b/packages/workflow/src/notify.ts
+@@ -1,3 +1,4 @@
++import {externalService,externalServicePolicyActive} from "./external-services.js";
+ import type { NotificationEvent, NotificationReport } from "./domain.js";
+ import { fetchWithTimeout } from "./fetch-with-timeout.js";
+ import { formatReportPushText, landedSize } from "./notification-report.js";
+@@ -192,8 +193,9 @@
+ 
+ /** Server酱 Turbo — lands in personal WeChat, zero app install. */
+ export function createServerChanChannel(options: {
+-  sendKey: string;
+-  fetchImpl?: NotifyFetch;
++  sendKey: string;
++  baseUrl?:string;
++  fetchImpl?: NotifyFetch;
+ }): NotifyChannel {
+   const fetchImpl = options.fetchImpl ?? defaultFetch;
+   return {
+@@ -203,7 +205,7 @@
+         title: message.title,
+         desp: message.markdown ?? message.text,
+       });
+-      const result = await fetchImpl(`https://sctapi.ftqq.com/${options.sendKey}.send`, {
++      const result = await fetchImpl(`${(options.baseUrl??"https://sctapi.ftqq.com").replace(/\/+$/,"")}/${options.sendKey}.send`, {
+         method: "POST",
+         headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+         body: body.toString(),
+@@ -366,8 +368,18 @@
+     config[key] = (override || dbValue || envValue || "").trim();
+   }
+ 
+-  const channels: NotifyChannel[] = [];
+-  const shared = input.fetchImpl === undefined ? {} : { fetchImpl: input.fetchImpl };
++  const channels: NotifyChannel[] = [];
++  const shared = input.fetchImpl === undefined ? {} : { fetchImpl: input.fetchImpl };
++  if(externalServicePolicyActive()){
++    const [bark,serverchan,wecom,webhook]=await Promise.all([externalService("bark"),externalService("serverchan"),externalService("wecom"),externalService("webhook")]);
++    if(bark?.enabled&&bark.secret)channels.push(createBarkChannel({key:bark.secret,baseUrl:bark.endpoint,...shared}));
++    if(serverchan?.enabled&&serverchan.secret)channels.push(createServerChanChannel({sendKey:serverchan.secret,baseUrl:serverchan.endpoint,...shared}));
++    if(wecom?.enabled&&wecom.secret){const u=new URL(wecom.endpoint);u.searchParams.set("key",wecom.secret);channels.push(createWeComChannel({webhookUrl:u.href,...shared}));}
++    if(webhook?.enabled)channels.push(createWebhookChannel({url:webhook.endpoint,...shared}));
++    if(!channels.length)return [];
++    const result=await dispatchNotifications({channels,notifications:[input.notification]});
++    return channels.filter(ch=>!result.failures.some(f=>f.channelId===ch.id)).map(ch=>ch.id);
++  }
+ 
+   if (config.bark) {
+     channels.push(createBarkChannel({ key: config.bark, ...shared }));
+diff --git a/packages/workflow/src/media-server-refresh.ts b/packages/workflow/src/media-server-refresh.ts
+--- a/packages/workflow/src/media-server-refresh.ts
++++ b/packages/workflow/src/media-server-refresh.ts
+@@ -1,3 +1,4 @@
++import {serviceAllowed} from "./external-services.js";
+ import type { MediaType, NotificationEvent } from "./domain.js";
+ import { fetchWithTimeout } from "./fetch-with-timeout.js";
+ 
+@@ -357,7 +358,8 @@
+   overrides?: Parameters<typeof readMediaServerConfig>[1];
+   fetchImpl?: MediaServerFetch;
+ }): Promise<MediaServerRefreshSummary> {
+-  if (!input.test && input.items.length === 0) {
++  if(!(await serviceAllowed("mediaRefresh")))return {refreshed:[],failures:[]};
++  if (!input.test && input.items.length === 0) {
+     return { refreshed: [], failures: [] };
+   }
+   const cfg = await readMediaServerConfig(input.repository, input.overrides);
