@@ -19,7 +19,9 @@ export type CustomMediaResolution =
 function identityMatches(a:CustomMediaFile,b:CustomMediaFile):boolean {
   return a.fileId===b.fileId && a.path===b.path && a.titleHint===b.titleHint &&
     a.yearHint===b.yearHint && a.tmdbIdHint===b.tmdbIdHint &&
-    a.seasonNumber===b.seasonNumber && a.episodeNumber===b.episodeNumber;
+    a.seasonNumber===b.seasonNumber && a.episodeNumber===b.episodeNumber &&
+    Boolean(a.seasonFromMetadata)===Boolean(b.seasonFromMetadata) && Boolean(a.ambiguousId)===Boolean(b.ambiguousId) &&
+    JSON.stringify(a.titleAlternatives??[])===JSON.stringify(b.titleAlternatives??[]);
 }
 
 /** Metadata lookup is sequential, memoized per title, and never invents IDs.
@@ -54,7 +56,9 @@ export async function resolveCustomLibrarySnapshot(input:{
     const old=oldFiles.get(file.fileId),oldResolution=oldResults.get(file.fileId);
     if(old && oldResolution?.status==="matched" && (oldResolution.source==="manual" || identityMatches(old,file))) {
       result.push(oldResolution);
-    } else if(kind==="tv" && (file.seasonNumber===null || file.episodeNumber===null)) {
+    } else if(file.ambiguousId) {
+      result.push({fileId:file.fileId,status:"pending",reason:"ambiguous"});
+    } else if(kind==="tv" && (file.episodeNumber===null || (file.seasonNumber===null&&!file.seasonFromMetadata))) {
       result.push({fileId:file.fileId,status:"pending",reason:"unknown_episode"});
     } else {
       try {
@@ -64,9 +68,16 @@ export async function resolveCustomLibrarySnapshot(input:{
           candidates=[{tmdbId:verified.title.tmdbId,mediaType:verified.title.type==="movie"?"movie":"tv",
             title:verified.title.title,originalTitle:verified.title.originalTitle,year:verified.title.year}];
         } else {
-          let pending=searchMemo.get(file.titleHint);
-          if(!pending) { pending=input.reader.search(file.titleHint);searchMemo.set(file.titleHint,pending); }
-          candidates=await pending;
+          const queries=[...new Set([file.titleHint,...file.titleAlternatives??[]])].filter(Boolean);
+          // Resolve the separate bilingual names too, to detect disagreement,
+          // while memoizing across every video/version of the same title.
+          candidates=[];
+          for(const query of queries){
+            input.signal?.throwIfAborted();
+            let pending=searchMemo.get(query);
+            if(!pending){pending=input.reader.search(query);searchMemo.set(query,pending);}
+            candidates.push(...await pending);
+          }
         }
         const match=matchCustomMediaFile(file,snapshot.root.mediaType,candidates);
         if(match.status==="pending") {
@@ -75,9 +86,14 @@ export async function resolveCustomLibrarySnapshot(input:{
           const details=await lookup(match.tmdbId);
           if(details.title.tmdbId!==match.tmdbId || (details.title.type==="movie"?"movie":"tv")!==kind) {
             result.push({fileId:file.fileId,status:"pending",reason:"unverified_id"});
-          } else if(kind==="tv" && !details.seasons.some(s=>s.seasonNumber===file.seasonNumber &&
-            file.episodeNumber!==null && file.episodeNumber<=s.totalEpisodes)) {
-            result.push({fileId:file.fileId,status:"pending",reason:"episode_not_in_metadata"});
+          } else if(kind==="tv"){
+            const season=file.seasonFromMetadata&&file.seasonNumber===null&&details.seasons.length===1
+              ? details.seasons[0]!.seasonNumber:file.seasonNumber;
+            if(season===null||file.episodeNumber===null||!details.seasons.some(s=>s.seasonNumber===season&&file.episodeNumber!<=s.totalEpisodes)){
+              result.push({fileId:file.fileId,status:"pending",reason:"episode_not_in_metadata"});
+            }else{
+              result.push({fileId:file.fileId,status:"matched",details,...(file.seasonFromMetadata?{seasonNumber:season,episodeNumber:file.episodeNumber}:{})});
+            }
           } else {
             result.push({fileId:file.fileId,status:"matched",details});
           }

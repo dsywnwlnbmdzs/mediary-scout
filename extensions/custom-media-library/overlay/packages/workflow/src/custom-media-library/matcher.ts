@@ -5,6 +5,7 @@ export interface CustomMediaMatchCandidate {
   mediaType: "movie" | "tv";
   title: string;
   originalTitle?: string;
+  aliases?: string[];
   year?: number;
 }
 export type CustomMediaMatch =
@@ -13,23 +14,44 @@ export type CustomMediaMatch =
 function normalized(s: string): string {
   return s.normalize("NFKC").toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, "");
 }
-/** Exact matches only; caller must supply verified TMDB metadata candidates. */
+function names(c:CustomMediaMatchCandidate):string[]{
+  return [c.title,c.originalTitle??"",...(c.aliases??[])].filter(Boolean);
+}
+function result(ids:number[],type:MediaType):CustomMediaMatch {
+  const unique=[...new Set(ids)];
+  return unique.length===1&&unique[0]!==undefined?{status:"matched",tmdbId:unique[0],mediaType:type}:
+    {status:"pending",reason:unique.length>1?"ambiguous":"no_match"};
+}
+/** Exact names first, then independently supplied bilingual names.
+ * A year-qualified abbreviated subtitle is accepted only if unique. No
+ * popularity/ranking heuristic, fuzzy edit distance or unverified IDs. */
 export function matchCustomMediaFile(file: CustomMediaFile, type: MediaType, candidates: readonly CustomMediaMatchCandidate[]): CustomMediaMatch {
-  if (type !== "movie" && (file.seasonNumber === null || file.episodeNumber === null)) {
-    return { status: "pending", reason: "unknown_episode" };
+  if(file.ambiguousId)return {status:"pending",reason:"ambiguous"};
+  if(type!=="movie"&&(file.episodeNumber===null||(file.seasonNumber===null&&!file.seasonFromMetadata))){
+    return {status:"pending",reason:"unknown_episode"};
   }
-  const kind = type === "movie" ? "movie" : "tv";
-  const eligible = candidates.filter(c => c.mediaType === kind && Number.isSafeInteger(c.tmdbId) && c.tmdbId > 0);
-  if (file.tmdbIdHint !== null) {
-    return eligible.some(c => c.tmdbId === file.tmdbIdHint)
-      ? { status: "matched", tmdbId: file.tmdbIdHint, mediaType: type }
-      : { status: "pending", reason: "unverified_id" };
+  const kind=type==="movie"?"movie":"tv";
+  const eligible=candidates.filter(c=>c.mediaType===kind&&Number.isSafeInteger(c.tmdbId)&&c.tmdbId>0);
+  if(file.tmdbIdHint!==null){
+    return eligible.some(c=>c.tmdbId===file.tmdbIdHint)?{status:"matched",tmdbId:file.tmdbIdHint,mediaType:type}:
+      {status:"pending",reason:"unverified_id"};
   }
-  const key = normalized(file.titleHint);
-  const exact = eligible.filter(c => key && (normalized(c.title) === key ||
-    (c.originalTitle && normalized(c.originalTitle) === key)) &&
-    (file.yearHint === null || c.year === file.yearHint));
-  const ids = [...new Set(exact.map(c => c.tmdbId))];
-  if (ids.length === 1 && ids[0] !== undefined) return { status: "matched", tmdbId: ids[0], mediaType: type };
-  return { status: "pending", reason: ids.length > 1 ? "ambiguous" : "no_match" };
+  const valid=eligible.filter(c=>file.yearHint===null||c.year===file.yearHint);
+  const key=normalized(file.titleHint);
+  const exact=valid.filter(c=>key&&names(c).some(n=>normalized(n)===key));
+  if(exact.length)return result(exact.map(c=>c.tmdbId),type);
+  const alternatives=new Set((file.titleAlternatives??[]).map(normalized).filter(Boolean));
+  const bilingual=valid.filter(c=>names(c).some(n=>alternatives.has(normalized(n))));
+  if(bilingual.length)return result(bilingual.map(c=>c.tmdbId),type);
+  if(file.yearHint!==null){
+    // e.g. "侏罗纪世界2" vs "侏罗纪世界2：失落王国". The delimiter
+    // and exact year are required; a plain title prefix is not enough.
+    const keys=new Set([key,...alternatives].filter(k=>k.length>=3));
+    const abbreviated=valid.filter(c=>names(c).some(n=>{
+      const split=n.normalize("NFKC").split(/[:：]/);
+      return split.length>1&&keys.has(normalized(split[0]!));
+    }));
+    if(abbreviated.length)return result(abbreviated.map(c=>c.tmdbId),type);
+  }
+  return {status:"pending",reason:"no_match"};
 }

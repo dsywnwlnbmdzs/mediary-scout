@@ -18,6 +18,10 @@ export interface CustomMediaFile {
   name: string;
   sizeBytes: number;
   titleHint: string;
+  titleAlternatives?: string[];
+  ambiguousId?: boolean;
+  /** Explicit nested independent TV identity with an episode number but no reliable season in that identity. */
+  seasonFromMetadata?: boolean;
   yearHint: number | null;
   tmdbIdHint: number | null;
   seasonNumber: number | null;
@@ -86,20 +90,52 @@ export async function discoverCustomLibraryRoots(input: {
   });
 }
 
-function titleHints(source: string) {
-  const tmdb = /\{tmdb-(\d+)\}/i.exec(source);
-  const year = /(?:^|[ ._(（\[])(19\d{2}|20\d{2})(?=$|[ ._)）\]])/.exec(source);
-  let title = source.replace(VIDEO, "").replace(/\{tmdb-\d+\}/ig, "").trim();
-  if (year?.index !== undefined) {
-    const cut = source.slice(0, year.index).replace(/[\s._(（\[]+$/, "");
-    if (cut) title = cut;
-  }
-  title = title.split(/(?:[ ._\-]+)(?:S\d{1,2}E\d{1,4}|(?:2160|1080|720)p|4k|remux|bluray|web[- .]?dl)(?:[ ._\-]|$)/i)[0]?.trim() || title;
+// Common Emby / media-organizer markers, including a legacy mismatched closing
+// bracket. Do not accept naked numbers as IDs or choose between conflicting IDs.
+const TMDB_TAG = /[\{\[\(]\s*tmdb(?:[\s_-]*id)?\s*[-_: =]\s*(\d+)\s*[\}\]\)]/gi;
+const COLLECTION = /(?:[(（\[]\s*(?:系列|合集|套装|合辑|全集|collection|box[ -]?set)\s*[)）\]]|(?:系列|合集|套装|合辑|collection|box[ -]?set)\s*$)/i;
+const GENERIC_DIR = /^(?:19\d{2}|20\d{2}|电影|电视剧|动漫|国产|欧美|日韩|华语|高清|原盘|4k|8k|1080p|2160p|remux|bluray|blu-ray|bdmv|uhd|disc[ ._-]*\d+|cd[ ._-]*\d+)$/i;
+function tmdbIds(source:string):number[] {
+  return [...new Set([...source.normalize("NFKC").matchAll(TMDB_TAG)]
+    .map(m=>Number(m[1])).filter(n=>Number.isSafeInteger(n)&&n>0))];
+}
+function isGrouping(name:string):boolean {
+  return COLLECTION.test(name)||GENERIC_DIR.test(name.normalize("NFKC").trim());
+}
+function cleanTitle(value:string):string {
+  return value.replace(/[._]+/g," ").replace(/\s+/g," ").replace(/^[\s._-]+|[\s._-]+$/g,"").trim();
+}
+function titleHints(source:string) {
+  const ids=tmdbIds(source);
+  const text=source.normalize("NFKC").replace(VIDEO,"").replace(TMDB_TAG,"").trim();
+  // Parenthesized/bracketed release year has priority. A bare year at
+  // position zero can be a title (2012, 1917, 2001...), never a release year.
+  const plausible=(n:number)=>n>=1880&&n<=new Date().getUTCFullYear()+2;
+  const bracketed=[...text.matchAll(/[\(\[]((?:18|19|20)\d{2})[\)\]]/g)]
+    .find(m=>(m.index??0)>0&&Boolean(cleanTitle(text.slice(0,m.index)))&&plausible(Number(m[1])));
+  const bare=[...text.matchAll(/(?:^|[ ._-])((?:18|19|20)\d{2})(?=$|[ ._\-()[\]])/g)]
+    .find(m=>(m.index??0)>0&&Boolean(cleanTitle(text.slice(0,m.index)))&&plausible(Number(m[1])));
+  const year=bracketed??bare;
+  let title=year?text.slice(0,year.index):text;
+  title=title.split(/(?:[ ._\-]+)(?:S\d{1,2}E\d{1,4}|(?:2160|1080|720)p|4k|8k|remux|bluray|blu-ray|web[- .]?dl|uhd)(?=[ ._\-]|$)/i)[0]??title;
+  title=cleanTitle(title.replace(/\s*[\[\{][^\]\}]*[\]\}]\s*$/g,""));
+  // Split bilingual labels, not arbitrary substrings. Both alternatives must
+  // still match a real TMDB title/alias and any explicit year.
+  const bilingual=title.match(/^([\p{Script=Han}\p{P}\s]*\p{Script=Han})\s+([A-Za-z][A-Za-z0-9\s\p{P}]+)$/u) ??
+    title.match(/^([A-Za-z][A-Za-z0-9\s\p{P}]+?)\s+([\p{Script=Han}\p{P}\s]*\p{Script=Han})$/u);
+  const alternatives=bilingual?[...new Set([cleanTitle(bilingual[1]!),cleanTitle(bilingual[2]!)])].filter(Boolean):[];
   return {
-    titleHint: title.replace(/[._]+/g, " ").trim(),
-    yearHint: year ? Number(year[1]) : null,
-    tmdbIdHint: tmdb && Number.isSafeInteger(Number(tmdb[1])) && Number(tmdb[1]) > 0 ? Number(tmdb[1]) : null,
+    titleHint:title||cleanTitle(text),
+    yearHint:year?Number(year[1]):null,
+    tmdbIdHint:ids.length===1?ids[0]!:null,
+    ...(alternatives.length?{titleAlternatives:alternatives}:{}),
+    ...(ids.length>1?{ambiguousId:true}:{}),
   };
+}
+function seasonInFolder(folder:string):number|null {
+  const match=/^(?:Season[ ._-]*|S)(\d{1,2})(?=$|[ ._(-])/i.exec(folder.normalize("NFKC")) ??
+    /^第\s*(\d{1,2})\s*季/.exec(folder);
+  return match?Number(match[1]):null;
 }
 
 export function parseCustomMediaFile(input: {
@@ -108,46 +144,69 @@ export function parseCustomMediaFile(input: {
   directoryId: string;
   file: PackageTreeFile;
 }): CustomMediaFile | null {
-  const name = input.file.path;
-  if (!VIDEO.test(name) || EXTRA.test([...input.relativeDirectory, name].join("/"))) return null;
-  if (!input.file.providerFileId || !Number.isFinite(input.file.sizeBytes) || input.file.sizeBytes <= 0) return null;
-  const path = [...input.relativeDirectory, name].join("/");
-  const hints = titleHints(input.relativeDirectory[0] ?? name);
-  const quality = /\b(2160p|1080p|720p|4k|8k)\b/i.exec(name)?.[1]?.toUpperCase() ?? null;
-  let seasonNumber: number | null = null, episodeNumber: number | null = null;
-  if (input.mediaType === "movie") {
-    seasonNumber = 1;
-    episodeNumber = 1;
-  } else {
-    const multi = /S\d{1,2}E\d{1,4}(?:[ ._-]*E\d{1,4}(?!\d)|[ ._]*[-~][ ._]*\d{1,4}(?![\dA-Za-z]))/i.test(name) ||
-      /S\d{1,2}E\d{1,4}.*S\d{1,2}E\d{1,4}/i.test(name);
-    if (!multi) {
-      const explicit = /S(\d{1,2})E(\d{1,4})(?!\d)/i.exec(name);
-      const seasonFolder = input.relativeDirectory.slice(1).map((d) =>
-        /^(?:Season[ ._-]*|S)(\d{1,2})$/i.exec(d) ?? /^第\s*(\d{1,2})\s*季$/.exec(d)).find(Boolean);
-      if (explicit) {
-        seasonNumber = Number(explicit[1]);
-        episodeNumber = Number(explicit[2]);
-        if (seasonFolder && Number(seasonFolder[1]) !== seasonNumber) {
-          seasonNumber = null;
-          episodeNumber = null;
-        }
-      } else if (seasonFolder) {
-        const ep = /(?:^|[ ._-])E(?:P)?(\d{1,4})(?!\d)/i.exec(name) ??
-          /第\s*(\d{1,4})\s*集/.exec(name) ?? /^(\d{1,4})(?:\.[^.]+)$/.exec(name);
-        if (ep) {
-          seasonNumber = Number(seasonFolder[1]);
-          episodeNumber = Number(ep[1]);
+  const name=input.file.path;
+  const dirs=input.relativeDirectory;
+  if(!VIDEO.test(name)||EXTRA.test([...dirs,name].join("/")))return null;
+  if(!input.file.providerFileId||!Number.isFinite(input.file.sizeBytes)||input.file.sizeBytes<=0)return null;
+  const path=[...dirs,name].join("/");
+  const quality=/\b(2160p|1080p|720p|4k|8k)\b/i.exec(name)?.[1]?.toUpperCase()??null;
+  let identityIndex=dirs.findIndex(d=>!isGrouping(d));
+  let seasonNumber:number|null=null,episodeNumber:number|null=null,seasonFromMetadata=false;
+  let hints=titleHints(identityIndex>=0?dirs[identityIndex]!:name);
+  const fileHints=titleHints(name);
+  if(input.mediaType==="movie"){
+    // A collection or year/category directory is not a movie. Use the next
+    // real movie folder, or the individual filename for flat collections.
+    const eligible=dirs.map((d,i)=>({d,i})).filter(({d})=>!isGrouping(d));
+    const marked=eligible.filter(({d})=>tmdbIds(d).length>0);
+    if(marked.length)identityIndex=marked.at(-1)!.i;
+    else if(eligible.length)identityIndex=eligible[0]!.i;
+    else identityIndex=-1;
+    hints=titleHints(identityIndex>=0?dirs[identityIndex]!:name);
+    if(fileHints.ambiguousId||(fileHints.tmdbIdHint!==null&&hints.tmdbIdHint!==null&&fileHints.tmdbIdHint!==hints.tmdbIdHint)){
+      hints={...hints,tmdbIdHint:null,ambiguousId:true};
+    }else if(fileHints.tmdbIdHint!==null){
+      hints={...fileHints};
+    }
+    seasonNumber=1;episodeNumber=1;
+  }else{
+    // A nested explicit, different TMDB ID denotes a distinct series, not
+    // merely a season of the ancestor. Verify its own episode metadata.
+    const marked=dirs.map((d,i)=>({d,i,ids:tmdbIds(d)})).filter(({ids})=>ids.length>0);
+    const inner=marked.at(-1);
+    const outer=marked[0];
+    const nestedIndependent=Boolean(inner&&outer&&inner.i>outer.i&&inner.ids.length===1&&outer.ids.length===1&&inner.ids[0]!==outer.ids[0]);
+    if(inner){identityIndex=inner.i;hints=titleHints(inner.d);}
+    if(fileHints.ambiguousId||(fileHints.tmdbIdHint!==null&&hints.tmdbIdHint!==null&&fileHints.tmdbIdHint!==hints.tmdbIdHint)){
+      hints={...hints,tmdbIdHint:null,ambiguousId:true};
+    }else if(fileHints.tmdbIdHint!==null&&hints.tmdbIdHint===null){
+      hints={...hints,tmdbIdHint:fileHints.tmdbIdHint};
+    }
+    const multi=/S\d{1,2}E\d{1,4}(?:[ ._-]*E\d{1,4}(?!\d)|[ ._]*[-~][ ._]*\d{1,4}(?![\dA-Za-z]))/i.test(name)||
+      /S\d{1,2}E\d{1,4}.*S\d{1,2}E\d{1,4}/i.test(name)||
+      /(?:^|[ ._-])EP?\d{1,4}(?:[ ._-]*EP?\d{1,4}|[-~]\d{1,4}(?![\dA-Za-z]))/i.test(name);
+    if(!multi){
+      const explicit=/S(\d{1,2})E(\d{1,4})(?!\d)/i.exec(name);
+      const seasonFolder=dirs.slice(identityIndex+1).map(seasonInFolder).find(n=>n!==null)??null;
+      if(explicit){
+        seasonNumber=Number(explicit[1]);episodeNumber=Number(explicit[2]);
+        if(seasonFolder!==null&&seasonFolder!==seasonNumber){seasonNumber=null;episodeNumber=null;}
+      }else{
+        const ep=/(?:^|[ ._-])E(?:P)?(\d{1,4})(?!\d)/i.exec(name)??/第\s*(\d{1,4})\s*集/.exec(name)??/^(\d{1,4})(?:\.[^.]+)$/.exec(name);
+        if(ep&&seasonFolder!==null){seasonNumber=seasonFolder;episodeNumber=Number(ep[1]);}
+        else if(ep&&nestedIndependent){
+          // S0 on the enclosing independent-title folder is a library-local
+          // label. Only resolve a season later if TMDB supplies exactly one.
+          episodeNumber=Number(ep[1]);seasonFromMetadata=true;
         }
       }
     }
-    if (seasonNumber === null || episodeNumber === null || episodeNumber < 1) {
-      seasonNumber = null;
-      episodeNumber = null;
+    if(episodeNumber===null||episodeNumber<1||(seasonNumber===null&&!seasonFromMetadata)){
+      seasonNumber=null;episodeNumber=null;seasonFromMetadata=false;
     }
   }
-  return { ...hints, path, name, fileId: input.file.providerFileId, directoryId: input.directoryId,
-    sizeBytes: input.file.sizeBytes, seasonNumber, episodeNumber, quality };
+  return {...hints,path,name,fileId:input.file.providerFileId,directoryId:input.directoryId,
+    sizeBytes:input.file.sizeBytes,seasonNumber,episodeNumber,quality,...(seasonFromMetadata?{seasonFromMetadata:true}:{})};
 }
 
 export interface CustomDirectoryListing {

@@ -178,3 +178,50 @@ describe("empty-inventory protection",()=>{
     expect(confirmed.emptyObservedAt).toBeUndefined();
   });
 });
+
+describe("real-world organized media filenames",()=>{
+  const parse=(mediaType:"movie"|"anime"|"tv",dirs:string[],name:string)=>parseCustomMediaFile({mediaType,relativeDirectory:dirs,directoryId:"d",file:mk(name,"f")})!;
+  it("reads tmdbid aliases and legacy bracket mismatch, without changing the filename",()=>{
+    const regular=parse("anime",["紫川{tmdbid-153869}","Season 1"],"紫川.2021.S01E01.mkv");
+    expect(regular).toMatchObject({titleHint:"紫川",tmdbIdHint:153869,seasonNumber:1,episodeNumber:1});
+    expect(parse("movie",["侏罗纪公园（系列）"],"侏罗纪公.3.Jurassic.Park.III.2001 {tmdbid-331).iso")).toMatchObject({tmdbIdHint:331,yearHint:2001});
+    expect(parse("movie",[],"Movie (2024) [TMDB_ID=42].mkv")).toMatchObject({tmdbIdHint:42,yearHint:2024});
+    expect(parse("movie",["Movie {tmdb-42}"],"Movie {tmdbid-43}.iso").ambiguousId).toBe(true);
+  });
+  it("does not confuse numeric titles with release years",()=>{
+    expect(parse("movie",["2012 (2009)"],"2012 (2009) 末日预言(港)[SGNB原盘].iso")).toMatchObject({titleHint:"2012",yearHint:2009});
+    expect(parse("movie",[],"1917.2019.2160p.mkv")).toMatchObject({titleHint:"1917",yearHint:2019});
+    expect(parse("movie",[],"2001 A Space Odyssey (1968).mkv")).toMatchObject({titleHint:"2001 A Space Odyssey",yearHint:1968});
+  });
+  it("parses collection members individually, including nested folders",()=>{
+    expect(parse("movie",["侏罗纪公园（系列）"],"侏罗纪世界 (2015).iso")).toMatchObject({titleHint:"侏罗纪世界",yearHint:2015});
+    expect(parse("movie",["刀锋战士（系列）"],"刀锋战士3：三位一体 (2004).iso")).toMatchObject({titleHint:"刀锋战士3:三位一体",yearHint:2004});
+    expect(parse("movie",["刀锋战士（系列）","刀锋战士 (1998)"],"4K.mkv")).toMatchObject({titleHint:"刀锋战士",yearHint:1998});
+  });
+  it("accepts exact bilingual titles but refuses disagreement and wrong years",()=>{
+    const file=parse("movie",[],"但丁密码 Inferno (2016) [sgNB_菜修_国配双语][CHD-30338][56.11GB].iso");
+    expect(file).toMatchObject({titleHint:"但丁密码 Inferno",titleAlternatives:["但丁密码","Inferno"],yearHint:2016});
+    const a={tmdbId:1,mediaType:"movie" as const,title:"但丁密码",originalTitle:"Inferno",year:2016};
+    expect(matchCustomMediaFile(file,"movie",[a])).toMatchObject({status:"matched",tmdbId:1});
+    expect(matchCustomMediaFile(file,"movie",[{...a,year:2000}])).toMatchObject({status:"pending",reason:"no_match"});
+    expect(matchCustomMediaFile(file,"movie",[a,{...a,tmdbId:2,title:"Inferno",originalTitle:"Other"}])).toMatchObject({status:"pending",reason:"ambiguous"});
+  });
+  it("supports a unique year-qualified subtitle abbreviation without loose prefix matching",()=>{
+    const file=parse("movie",["侏罗纪公园（系列）"],"侏罗纪世界2 (2018).iso");
+    const a={tmdbId:1,mediaType:"movie" as const,title:"侏罗纪世界2：失落王国",year:2018};
+    expect(matchCustomMediaFile(file,"movie",[a])).toMatchObject({status:"matched",tmdbId:1});
+    expect(matchCustomMediaFile(file,"movie",[{...a,title:"侏罗纪世界20"}])).toMatchObject({status:"pending",reason:"no_match"});
+    expect(matchCustomMediaFile(file,"movie",[a,{...a,tmdbId:2}])).toMatchObject({status:"pending",reason:"ambiguous"});
+  });
+  it("uses a nested independent TMDB identity, with only a verified unambiguous season",async()=>{
+    const file=parse("anime",["紫川{tmdbid-153869}","S0 隐藏互动剧 (2022) [tmdb-256870]"],"紫川.隐藏互动剧.2022_EP09 笼中雀.mp4");
+    expect(file).toMatchObject({tmdbIdHint:256870,seasonNumber:null,episodeNumber:9,seasonFromMetadata:true});
+    const snapshot={root:{...root,mediaType:"anime" as const},scannedAt:"2026-11-29T00:00:00Z",directories:2,files:[file]};
+    const title={id:"tmdb_tv_256870",tmdbId:256870,type:"anime" as const,title:"Special",originalTitle:"Special",year:2022,aliases:[]};
+    const lookup=vi.fn(async()=>({title,seasons:[{seasonNumber:1,totalEpisodes:9,latestAiredEpisode:9}]}));
+    const result=await resolveCustomLibrarySnapshot({snapshot,reader:{lookup,search:async()=>[]}});
+    expect(result.resolutions?.[0]).toMatchObject({status:"matched",seasonNumber:1,episodeNumber:9});
+    const ambiguous=await resolveCustomLibrarySnapshot({snapshot,reader:{lookup:async()=>({title,seasons:[{seasonNumber:1,totalEpisodes:9,latestAiredEpisode:9},{seasonNumber:2,totalEpisodes:9,latestAiredEpisode:9}]}),search:async()=>[]}});
+    expect(ambiguous.resolutions?.[0]).toMatchObject({status:"pending",reason:"episode_not_in_metadata"});
+  });
+});
