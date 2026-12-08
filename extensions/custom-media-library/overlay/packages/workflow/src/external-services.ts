@@ -81,3 +81,19 @@ export async function externalService(id:ExternalServiceId):Promise<ExternalServ
 export async function serviceAllowed(id:ExternalServiceId):Promise<boolean>{
   return (await externalService(id))?.enabled!==false;
 }
+
+/** A self-hosted web process is always policy-controlled, even during a
+ * failed DB startup. Unit tests with injected ports remain independent. */
+export function externalServicePolicyActive():boolean {
+  return Boolean(registry.__mediaryExternalServiceReader)||process.env.NODE_ENV==="production";
+}
+export function serviceEndpointContains(base:string,target:string):boolean{
+  try{const a=new URL(base),b=new URL(target),path=a.pathname.replace(/\/+$/,"");return a.origin===b.origin&&(b.pathname===path||b.pathname.startsWith(path+"/"));}
+  catch{return false;}
+}
+export async function requireServiceEndpoint(ids:ExternalServiceId|readonly ExternalServiceId[],target:string):Promise<void>{
+  if(!externalServicePolicyActive())return;
+  const choices=typeof ids==="string"?[ids]:ids;
+  for(const id of choices){const cfg=await externalService(id);if(cfg?.enabled&&serviceEndpointContains(cfg.endpoint,target))return;}
+  throw Error("EXTERNAL_SERVICE_DISABLED");
+}

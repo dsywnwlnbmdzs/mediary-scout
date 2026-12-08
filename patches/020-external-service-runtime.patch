@@ -1,0 +1,138 @@
+diff --git a/apps/web/lib/workflow-runtime.ts b/apps/web/lib/workflow-runtime.ts
+--- a/apps/web/lib/workflow-runtime.ts
++++ b/apps/web/lib/workflow-runtime.ts
+@@ -1,5 +1,6 @@
+ import { createHash, randomBytes } from "node:crypto";
+-import type { LanguageModel } from "ai";
++import type { LanguageModel } from "ai";
++import {externalServicePolicyActive,externalService,FallbackResourceProvider} from "@media-track/workflow";
+ import { isAgentMemoryEnabled } from "./agent-memory-server";
+ import { cache } from "react";
+ import {
+@@ -1457,7 +1458,8 @@
+ export async function getAssrtToken(
+   repository: { getSetting(key: string): Promise<string | null> },
+ ): Promise<string | undefined> {
+-  const value = (await repository.getSetting(ASSRT_TOKEN_SETTING_KEY))?.trim();
++  if(externalServicePolicyActive()){const cfg=await externalService("assrt");return cfg?.enabled?cfg.secret||undefined:undefined;}
++  const value = (await repository.getSetting(ASSRT_TOKEN_SETTING_KEY))?.trim();
+   return value ? value : undefined;
+ }
+ 
+@@ -1491,7 +1493,13 @@
+   repository: { getSetting(key: string): Promise<string | null> },
+   env: NodeJS.ProcessEnv = process.env,
+ ): Promise<TmdbAccess[]> {
+-  const accesses: TmdbAccess[] = [];
++  const accesses: TmdbAccess[] = [];
++  if(externalServicePolicyActive()){
++    const [direct,proxy]=await Promise.all([externalService("tmdb"),externalService("tmdbProxy")]);
++    if(direct?.enabled&&direct.secret)accesses.push({baseURL:direct.endpoint,readToken:direct.secret});
++    if(proxy?.enabled)accesses.push({baseURL:proxy.endpoint});
++    return accesses;
++  }
+   const userKey = (await repository.getSetting(TMDB_API_KEY_SETTING_KEY))?.trim();
+   if (userKey) {
+     accesses.push({ baseURL: TMDB_DIRECT_BASE_URL, readToken: userKey });
+@@ -1538,7 +1546,8 @@
+   repository: { getSetting(key: string): Promise<string | null> },
+   env: NodeJS.ProcessEnv = process.env,
+ ): Promise<string> {
+-  const configured = resolveUserPanSouBaseUrl(
++  if(externalServicePolicyActive()){const [local,publicSource]=await Promise.all([externalService("pansou"),externalService("pansouPublic")]);return local?.enabled?local.endpoint:publicSource?.enabled?publicSource.endpoint:"";}
++  const configured = resolveUserPanSouBaseUrl(
+     await repository.getSetting(PANSOU_BASE_URL_SETTING_KEY),
+     env,
+   );
+@@ -1560,8 +1569,9 @@
+     const envValue = env[envKey]?.trim();
+     return envValue ? envValue : undefined;
+   };
+-  return {
+-    baseURL: await read(PROWLARR_BASE_URL_SETTING_KEY, "PROWLARR_BASE_URL"),
++  if(externalServicePolicyActive()){const cfg=await externalService("prowlarr");return {baseURL:cfg?.enabled?cfg.endpoint:undefined,apiKey:cfg?.enabled?cfg.secret:undefined};}
++  return {
++    baseURL: await read(PROWLARR_BASE_URL_SETTING_KEY, "PROWLARR_BASE_URL"),
+     apiKey: await read(PROWLARR_API_KEY_SETTING_KEY, "PROWLARR_API_KEY"),
+   };
+ }
+@@ -1578,7 +1588,8 @@
+   repository: { getSetting(key: string): Promise<string | null> },
+   env: NodeJS.ProcessEnv = process.env,
+ ): Promise<string | undefined> {
+-  const dbValue = (await repository.getSetting(HAISOU_API_KEY_SETTING_KEY))?.trim();
++  if(externalServicePolicyActive()){const cfg=await externalService("haisou");return cfg?.enabled?cfg.secret||undefined:undefined;}
++  const dbValue = (await repository.getSetting(HAISOU_API_KEY_SETTING_KEY))?.trim();
+   if (dbValue) return dbValue;
+   const envValue = env["HAISOU_API_KEY"]?.trim();
+   return envValue ? envValue : undefined;
+@@ -1637,7 +1648,8 @@
+     const envValue = env[envKey]?.trim();
+     return envValue ? envValue : undefined;
+   };
+-  const apiKey = await read(JEV_API_KEY_SETTING_KEY, "JEV_API_KEY");
++  if(externalServicePolicyActive()){const cfg=await externalService("jev");return {apiKey:cfg?.enabled?cfg.secret||undefined:undefined,baseUrl:cfg?.endpoint??DEFAULT_JEV_BASE_URL,enabled:cfg?.enabled===true,health:cfg?.enabled&&cfg.secret?"ok":undefined};}
++  const apiKey = await read(JEV_API_KEY_SETTING_KEY, "JEV_API_KEY");
+   const baseUrl = (await read(JEV_BASE_URL_SETTING_KEY, "JEV_BASE_URL")) ?? DEFAULT_JEV_BASE_URL;
+   const health = (await repository.getSetting(JEV_HEALTH_SETTING_KEY))?.trim() || undefined;
+   // A verdict only covers the config it was probed with. When the effective key or URL
+@@ -2149,9 +2161,9 @@
+  *  set hour. The day is used up whatever the outcome (no update, offline, a state that says
+  *  wait): the next look is tomorrow. */
+ export async function runAutoUpdateIfDue(): Promise<void> {
+-  if (isDemoMode() || resolveIsDesktop()) return;
+-  const repository = getWorkflowRepository();
+-  // Off by default and asked every tick: read the switch alone first.
++  if (isDemoMode() || resolveIsDesktop() || externalServicePolicyActive()) return;
++  const repository = getWorkflowRepository();
++  // Off by default and asked every tick: read the switch alone first.
+   if (!(await isAutoUpdateEnabled(repository))) return;
+   const time = await getAutoUpdateTime(repository);
+   const { date, hhmm } = beijingDateTime();
+@@ -2524,7 +2536,19 @@
+     // supports magnets).
+     const providerList: readonly string[] = typeof provider === "string" ? [provider] : provider;
+     const { kinds, allowedTypes } = allowedResourceTypesForProviders(providerList);
+-    const providers: Array<{ name: string; provider: ResourceProvider }> = [
++    if(externalServicePolicyActive()){
++      const [local,publicSource,prowlarr,haisou]=await Promise.all([externalService("pansou"),externalService("pansouPublic"),externalService("prowlarr"),externalService("haisou")]);
++      const sources:Array<{name:string;provider:ResourceProvider}>=[];
++      const localProvider=local?.enabled?{name:"自建搜索源",provider:new PanSouResourceProvider({baseURL:local.endpoint,allowedTypes})}:null;
++      const publicProvider=publicSource?.enabled?{name:"作者公共搜索源",provider:new PanSouResourceProvider({baseURL:publicSource.endpoint,allowedTypes})}:null;
++      if(localProvider&&publicProvider)sources.push({name:"pansou",provider:new FallbackResourceProvider({primary:localProvider,secondary:publicProvider})});
++      else if(localProvider||publicProvider)sources.push((localProvider??publicProvider)!);
++      if(kinds.includes("prowlarr")&&prowlarr?.enabled&&prowlarr.secret)sources.push({name:"prowlarr",provider:new ProwlarrResourceProvider({baseURL:prowlarr.endpoint,apiKey:prowlarr.secret})});
++      if(haisou?.enabled&&haisou.secret)sources.push({name:"haisou",provider:new HaisouResourceProvider({apiKey:haisou.secret,endpoint:haisou.endpoint,allowedTypes})});
++      if(!sources.length)return {search:async()=>{throw Error("未启用任何资源搜索源，请在设置中授权。");}};
++      return sources.length===1?sources[0]!.provider:new CompositeResourceProvider({providers:sources});
++    }
++    const providers: Array<{ name: string; provider: ResourceProvider }> = [
+       {
+         name: "pansou",
+         // 用户配了自建源(DB 或 compose 注入的 env)就包一层 fallback:自建源挂掉时
+@@ -3246,7 +3270,12 @@
+   repository: { getSetting(key: string): Promise<string | null> },
+   env: NodeJS.ProcessEnv = process.env,
+ ): Promise<{ apiKey?: string; baseURL?: string; modelId?: string; source: "db" | "env" | "free-preset" }> {
+-  const llm = await getLlmConfig(repository);
++  if(externalServicePolicyActive()){
++    const cfg=await externalService("llm");
++    if(!cfg?.enabled)return {source:"db"};
++    return {baseURL:cfg.endpoint,modelId:cfg.model,...(cfg.secret?{apiKey:cfg.secret}:{}),source:"db"};
++  }
++  const llm = await getLlmConfig(repository);
+   // env 内部的 modern→legacy 兜底 blank-aware（Copilot r2 B）：出厂 .env.example
+   // 带三个空串 AGENT_MODEL_* 键，与有值的 XIAOMI_MIMO_* 并存时空串不能遮蔽
+   // legacy 值 —— 否则下面的免费预设回落会把用户的 legacy 服务静默换成 Kilo。
+diff --git a/packages/workflow/src/tmdb-provider.ts b/packages/workflow/src/tmdb-provider.ts
+--- a/packages/workflow/src/tmdb-provider.ts
++++ b/packages/workflow/src/tmdb-provider.ts
+@@ -155,7 +155,7 @@
+   readToken?: string;
+   baseURL?: string;
+ }): TmdbAccess[] {
+-  if (options.accesses && options.accesses.length > 0) {
++  if (options.accesses) {
+     return options.accesses.map(normalizeAccess);
+   }
+   if (options.readToken !== undefined) {
