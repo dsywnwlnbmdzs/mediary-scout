@@ -1,0 +1,254 @@
+diff --git a/packages/workflow/src/notification-report.ts b/packages/workflow/src/notification-report.ts
+--- a/packages/workflow/src/notification-report.ts
++++ b/packages/workflow/src/notification-report.ts
+@@ -7,6 +7,8 @@
+   NotificationReportStatus,
+   NotificationTrigger,
+-  TrackedSeason,
+-} from "./domain.js";
++  TrackedSeason,
++  TransferAttempt,
++  ResourceSnapshot,
++} from "./domain.js";
+ 
+ /** "S01E13" -> "E13". The season is already in the card's title row. */
+@@ -103,5 +105,24 @@
+ }
+ 
+-/** The status+lines for a run that obtained nothing. Default = no_coverage
++/** A candidate hit and a materialized file are different evidence from confirmed admission. */
++export function unconfirmedAcquisitionOutcome(attempts: readonly TransferAttempt[], snapshots: readonly ResourceSnapshot[]): { status: "failed"; acquisitionIssue: NonNullable<NotificationReport["acquisitionIssue"]>; lines: string[] } | undefined {
++  const landed = attempts.reduce((n, attempt) => n + attempt.materializedFileIds.length, 0);
++  const kept = attempts.reduce((n, attempt) => n + (attempt.fate?.kept ?? 0), 0);
++  const pending = attempts.reduce((n, attempt) => n + (attempt.fate?.pendingReview ?? 0), 0);
++  const discarded = attempts.reduce((n, attempt) => n + (attempt.fate?.thrownAway ?? 0), 0);
++  if (landed > 0) {
++    const facts = [`转存返回 ${landed} 个文件 · 未确认入库`];
++    if (pending > 0) facts.push(`${pending} 个暂存文件已保留待核验`);
++    if (kept > 0) facts.push(`${kept} 个文件已进入目标目录，尚未确认入库`);
++    if (discarded > 0) facts.push(`${discarded} 个文件被丢弃或列为清理对象`);
++    return { status: "failed", acquisitionIssue: "transferred_unconfirmed", lines: [facts[0]!, facts.slice(1).join(" · ") || "需核对转存后的文件及入库结果"] };
++  }
++  if (attempts.length > 0) return { status: "failed", acquisitionIssue: "transfer_unsuccessful", lines: ["已尝试转存，但未返回可确认的新文件", "请检查转存结果，后续巡检将继续尝试"] };
++  const candidates = snapshots.reduce((n, snapshot) => n + snapshot.candidates.length, 0);
++  if (candidates > 0) return { status: "failed", acquisitionIssue: "candidates_unselected", lines: [`搜索返回 ${candidates} 条候选（含重复）`, "本次未选中可入库资源 · 将持续尝试"] };
++  return undefined;
++}
++
++/** The status+lines for a run that obtained nothing. Default = no_coverage
+  *  ("暂未找到资源"); when transfers were systemically blocked, it's an honest
+  *  `failed` + the real reason (别甩锅 — the resource exists, the account is blocked).
+diff --git a/packages/workflow/src/acquisition-v2/workflow-v2-bridge.ts b/packages/workflow/src/acquisition-v2/workflow-v2-bridge.ts
+--- a/packages/workflow/src/acquisition-v2/workflow-v2-bridge.ts
++++ b/packages/workflow/src/acquisition-v2/workflow-v2-bridge.ts
+@@ -15,5 +15,5 @@
+   type WorkflowStatus,
+ } from "../domain.js";
+-import { buildReplacementReport, buildSeasonReport, buildSeriesReport, formatReportPushText } from "../notification-report.js";
++import { buildReplacementReport, buildSeasonReport, buildSeriesReport, formatReportPushText, unconfirmedAcquisitionOutcome } from "../notification-report.js";
+ import { appliedSelectionPreference } from "../selection-preference.js";
+ import { classifyTransferBlock } from "./transfer-block.js";
+@@ -119,5 +119,5 @@
+   const selectionPreference = appliedSelectionPreference(v2.auditEvents);
+ 
+-  const notification = buildNotification({
++  let notification = buildNotification({
+     title,
+     mode: input.mode,
+@@ -136,5 +136,17 @@
+       : {}),
+   });
+-  // Completion is graded from the account-wide obtained union, but each drive has
++  // Keep the internal no_coverage state for subsequent patrols, but do not tell
++  // the user that search found nothing when transfer/candidate evidence exists.
++  if (status === "no_coverage" && input.mode !== "replace" && notification.report) {
++    const materialized = v2.outcome.transferAttempts.some((attempt) => attempt.materializedFileIds.length > 0);
++    const outcome = materialized || (!transferBlockReason && !searchSourceFaultReason)
++      ? unconfirmedAcquisitionOutcome(v2.outcome.transferAttempts, v2.outcome.resourceSnapshots)
++      : undefined;
++    if (outcome) {
++      const report: NotificationReport = { ...notification.report, ...outcome };
++      notification = { ...notification, kind: "transfer_failed", report, body: formatReportPushText(report) };
++    }
++  }
++  // Completion is graded from the account-wide obtained union, but each drive has
+   // its own season row. After one drive announces 追完, lagging active rows on the
+   // other drives can be reconciled to completed on later sweeps with no episode
+diff --git a/packages/workflow/src/movie-workflow-v2.ts b/packages/workflow/src/movie-workflow-v2.ts
+--- a/packages/workflow/src/movie-workflow-v2.ts
++++ b/packages/workflow/src/movie-workflow-v2.ts
+@@ -15,5 +15,5 @@
+   type WorkflowStatus,
+ } from "./domain.js";
+-import { buildMovieReport, buildReplacementReport, emptyRunOutcome, formatReportPushText } from "./notification-report.js";
++import { buildMovieReport, buildReplacementReport, emptyRunOutcome, formatReportPushText, unconfirmedAcquisitionOutcome } from "./notification-report.js";
+ import { classifyTransferBlock } from "./acquisition-v2/transfer-block.js";
+ import { classifySearchSourceFault } from "./acquisition-v2/search-source-fault.js";
+@@ -281,8 +281,11 @@
+     : {
+         ...baseReport,
+-        ...emptyRunOutcome(
+-          classifyTransferBlock(input.attempts)?.reason ?? null,
+-          classifySearchSourceFault(input.auditEvents)?.reason ?? null,
+-        ),
++        ...(((input.attempts.some((attempt) => attempt.materializedFileIds.length > 0) ||
++          (!classifyTransferBlock(input.attempts) && !classifySearchSourceFault(input.auditEvents)))
++          ? unconfirmedAcquisitionOutcome(input.attempts, input.snapshots)
++          : undefined) ?? emptyRunOutcome(
++          classifyTransferBlock(input.attempts)?.reason ?? null,
++          classifySearchSourceFault(input.auditEvents)?.reason ?? null,
++        )),
+       };
+   const notification: NotificationEvent = {
+diff --git a/apps/web/lib/activity-view.ts b/apps/web/lib/activity-view.ts
+--- a/apps/web/lib/activity-view.ts
++++ b/apps/web/lib/activity-view.ts
+@@ -58,6 +58,7 @@
+   posterPath: string | null;
+   /** "每集 约 410 MB" / "体积 1.4 GB"; null when unknown. */
+-  sizeText: string | null;
+-  createdAt: string;
++  sizeText: string | null;
++  detailText?: string; acquisitionIssue?: "transferred_unconfirmed" | "transfer_unsuccessful" | "candidates_unselected";
++  createdAt: string;
+ }
+ 
+@@ -165,6 +166,7 @@
+         status: report.status,
+         posterPath,
+-        sizeText: size ? `${size.label} ${size.value}` : null,
+-        createdAt: notification.createdAt,
++        sizeText: size ? `${size.label} ${size.value}` : null,
++        ...(report.acquisitionIssue ? { detailText: report.lines.join(" · "), acquisitionIssue: report.acquisitionIssue } : {}),
++        createdAt: notification.createdAt,
+       };
+     });
+diff --git a/apps/web/components/activity-feed.tsx b/apps/web/components/activity-feed.tsx
+--- a/apps/web/components/activity-feed.tsx
++++ b/apps/web/components/activity-feed.tsx
+@@ -120,10 +120,14 @@
+ }
+ 
+-function RunningRow({ run, storageId }: { run: ActivityActiveRun; storageId?: string | undefined }) {
+-  const percent = Math.max(3, Math.min(100, run.progress?.percent ?? 3));
+-  const headline =
+-    run.progress?.needed && run.progress.needed > 0
+-      ? `已确认 ${run.progress.obtained ?? 0} / ${run.progress.needed} 集`
+-      : null;
++function RunningRow({ run, storageId }: { run: ActivityActiveRun; storageId?: string | undefined }) {
++  const progress = run.progress;
++  const details = progress?.details;
++  const needed = progress?.needed ?? run.missingCount;
++  const obtained = Math.min(needed, Math.max(0, progress?.obtained ?? 0));
++  const percent = needed > 0 ? Math.floor(obtained / needed * 100) : 0;
++  const headline = needed > 0 ? `已确认入库 ${obtained} / ${needed} ${run.type === "movie" ? "部" : "集"} · ${percent}%` : "执行中（入库总量待确认）";
++  const elapsed = progress?.updatedAt ? Math.max(0, Math.floor((Date.now() - Date.parse(progress.updatedAt)) / 1000)) : 0;
++  const duration = Number.isFinite(elapsed) && elapsed >= 5 ? ` · 本阶段已等待 ${elapsed >= 60 ? Math.floor(elapsed / 60) + "分" : ""}${elapsed % 60}秒` : "";
++  const step = (progress?.activity ?? "正在准备…") + duration;
+   return (
+     <Link className="act-row act-row-active" href={showHref(run.tmdbId, "library", storageId, run.type)}>
+@@ -135,11 +139,20 @@
+           {headline ? <span className="act-frac">{headline}</span> : null}
+         </div>
+-        <div className="act-bar">
+-          <div className="act-bar-fill" style={{ width: `${percent}%` }} />
+-        </div>
+-        <div className="act-ticker-row">
+-          <Loader2 size={14} className="act-spin" aria-hidden />
+-          <Ticker text={run.progress?.activity ?? "正在准备…"} />
+-        </div>
++        <div className="act-bar" role="progressbar" aria-label="确认入库比例" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
++          <div className="act-bar-fill" style={{ width: `${percent}%` }} />
++        </div>
++        <div className="act-ticker-row" style={{alignItems:"flex-start"}}>
++          <Loader2 size={14} className="act-spin" aria-hidden />
++          <span style={{minWidth:0,overflowWrap:"anywhere"}} aria-live="polite">{step}</span>
++        </div>
++        {details ? <div className="act-sub" style={{display:"flex",flexWrap:"wrap",gap:"4px 12px",fontVariantNumeric:"tabular-nums"}}>
++          <span>候选 {details.candidates} 条（含重复）</span>
++          <span>转存调用 {details.transferCalls} 次</span>
++          <span>转存返回 {details.transferredFiles} 个文件</span>
++          <span>核对移动 {details.movedFiles} 个</span>
++          <span>明确删除 {details.deletedFiles} 个</span>
++          {details.stagingFiles === undefined ? null : <span>最近核对暂存 {details.stagingFiles} 个</span>}
++        </div> : null}
++        {details?.lastResult ? <span className="act-sub" style={{whiteSpace:"normal",overflowWrap:"anywhere"}}>上次结果：{details.lastResult}</span> : null}
+       </div>
+     </Link>
+@@ -257,6 +270,7 @@
+           {completedPillLabel(item.status)}
+         </span>
+-        {item.sizeText ? <span className="act-sub">{item.sizeText}</span> : null}
+-        {failed ? <RetryButton runId={item.workflowRunId} title={item.title} /> : null}
++        {item.sizeText ? <span className="act-sub">{item.sizeText}</span> : null}
++        {item.detailText ? <span className="act-sub" style={{whiteSpace:"normal",flexBasis:"100%",overflowWrap:"anywhere"}}>{item.detailText}</span> : null}
++        {failed && !item.acquisitionIssue ? <RetryButton runId={item.workflowRunId} title={item.title} /> : null}
+       </div>
+     </div>
+diff --git a/apps/web/components/acquire-progress-badge.tsx b/apps/web/components/acquire-progress-badge.tsx
+--- a/apps/web/components/acquire-progress-badge.tsx
++++ b/apps/web/components/acquire-progress-badge.tsx
+@@ -2,33 +2,11 @@
+ 
+ import Link from "next/link";
+-import { useEffect, useRef, useState } from "react";
++
+ import { LoaderCircle } from "lucide-react";
+ import { RequestedBadge } from "./request-state";
+ import { useActiveRun } from "../lib/use-active-run";
+-import { advanceTrickle, initialTrickleState, inlineProgressView } from "../lib/inline-progress";
++import { inlineProgressView } from "../lib/inline-progress";
+ 
+-/**
+- * Smoothly trickle the displayed bar forward between server updates. Server progress
+- * only advances on a real agent tool call, but a single step (e.g. a ~90s search) can
+- * dominate the run — so without this the bar sits frozen and looks empty. The pure
+- * `advanceTrickle` reducer eases toward a soft ceiling and clamps the result monotonic
+- * (never rewinds, even on small server increments); a ~400ms re-render drives it while
+- * the CSS `width` transition bridges each step. Stateful only in the ref + interval.
+- */
+-function useTrickledPercent(serverPercent: number, running: boolean, runKey: string): number {
+-  // One clock read per render, shared by init + advance, so the first paint sits EXACTLY
+-  // at the server value (no sub-tick creep) and render stays consistent.
+-  const nowMs = Date.now();
+-  const stateRef = useRef<ReturnType<typeof initialTrickleState> | null>(null);
+-  stateRef.current ??= initialTrickleState(serverPercent, nowMs, runKey);
+-  const [, force] = useState(0);
+-  stateRef.current = advanceTrickle(stateRef.current, { serverPercent, nowMs, key: runKey });
+-  useEffect(() => {
+-    if (!running) return;
+-    const id = setInterval(() => force((n) => n + 1), 400);
+-    return () => clearInterval(id);
+-  }, [running]);
+-  return stateRef.current.displayed;
+-}
++// Active acquisition bars reflect confirmed coverage only.
+ 
+ /**
+@@ -53,5 +31,8 @@
+   const view = inlineProgressView(run);
+   // Hooks must run unconditionally — compute the trickled width before any early return.
+-  const displayPercent = useTrickledPercent(view.percent, view.running, run?.runId ?? "none");
++  // Never animate fictitious completion while waiting for a model or a drive.
++  const needed = run?.progress?.needed ?? run?.missingCount ?? 0;
++  const obtained = Math.min(needed, Math.max(0, run?.progress?.obtained ?? 0));
++  const displayPercent = needed > 0 ? Math.floor(obtained / needed * 100) : 0;
+ 
+   if (!view.running) {
+@@ -69,5 +50,5 @@
+       <span className="demo-playback-step" aria-live="polite">
+         <LoaderCircle size={14} className="spin" aria-hidden />
+-        <span>{view.step}</span>
++        <span>{needed > 0 ? `已确认 ${obtained}/${needed} · ` : ""}{view.step}</span>
+       </span>
+     </Link>
+diff --git a/packages/workflow/src/domain.ts b/packages/workflow/src/domain.ts
+--- a/packages/workflow/src/domain.ts
++++ b/packages/workflow/src/domain.ts
+@@ -322,5 +322,6 @@
+   /** "第 1 季" for a single season; null for a whole-series rollup or a movie. */
+   seasonLabel: string | null;
+   status: NotificationReportStatus;
++  acquisitionIssue?: "transferred_unconfirmed" | "transfer_unsuccessful" | "candidates_unselected";
+   /** 1–2 concise summary lines, e.g. ["已获取至最新第 12 集 · 后续更新自动追踪"]. */
+   lines: string[];

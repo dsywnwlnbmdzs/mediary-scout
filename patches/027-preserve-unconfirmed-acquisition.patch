@@ -1,0 +1,322 @@
+diff --git a/packages/workflow/src/domain.ts b/packages/workflow/src/domain.ts
+--- a/packages/workflow/src/domain.ts
++++ b/packages/workflow/src/domain.ts
+@@ -270,9 +270,10 @@
+    * What became of the files this transfer materialized, counted at the end of
+    * its run: kept = moved into a target dir (or landed in the movie dir) and
+    * still there; thrownAway = deleted, discarded with staging, or left in
+-   * staging. Absent = not recorded (older runs, or nothing materialized).
++   * staging when scheduled for cleanup; pendingReview = staged files intentionally
++   * retained for review when acquisition is incomplete. Absent = not recorded.
+    */
+-  fate?: { kept: number; thrownAway: number };
++  fate?: { kept: number; thrownAway: number; pendingReview?: number };
+   /** The names those files actually landed under, parallel to materializedFileIds —
+    *  set only by an executor that knows them and whose landing name can differ from
+    *  the requested one (123 lands a taken name as `name(1).ext`). Absent = the
+diff --git a/packages/workflow/src/acquisition-v2/sandbox.ts b/packages/workflow/src/acquisition-v2/sandbox.ts
+--- a/packages/workflow/src/acquisition-v2/sandbox.ts
++++ b/packages/workflow/src/acquisition-v2/sandbox.ts
+@@ -253,8 +253,10 @@
+  *
+  * This file grows one tool at a time (TDD). First tool: searchResources.
+  */
+-export interface TaskSandboxOptions {
+-  provider: ResourceProviderV2;
++export interface TaskSandboxOptions {
++  provider: ResourceProviderV2;
++  /** Incomplete automatic TV tasks must not destroy potentially useful staged media. */
++  preserveUnconfirmedStaging?: boolean;
+   /** Max distinct PanSou searches per task (the system's search budget). */
+   searchBudget?: number;
+   /** 预搜退避重试的等待毫秒数(默认 PRESEARCH_RETRY_DELAY_MS)。测试注入 0。 */
+@@ -440,7 +442,9 @@
+   /** 每个（规范化）关键词被搜索的次数——prime 记 1，agent fresh 记 1，dedup 命中递增。 */
+   private readonly searchCountByKeyword = new Map<string, number>();
+   private readonly observedSnapshots = new Map<string, ResourceSnapshotV2>();
+-  private readonly obtainedCodes = new Set<string>();
++  private readonly obtainedCodes = new Set<string>();
++  private readonly preserveUnconfirmedStaging: boolean;
++  private readonly materializedNames = new Map<string, string>();
+   /** Set when the agent landed a movie via the 中文字幕 last-resort fallback (no
+    *  confirmed 中字). Surfaced in finish() → notification 可能无中文字幕(兜底). */
+   private subtitleFallbackUsed = false;
+@@ -521,8 +525,9 @@
+   private leftoverDiscarded = false;
+ 
+   constructor(options: TaskSandboxOptions) {
+-    this.provider = options.provider;
+-    this.subtitleFallback = options.subtitleFallback ?? false;
++    this.provider = options.provider;
++    this.preserveUnconfirmedStaging = options.preserveUnconfirmedStaging === true;
++    this.subtitleFallback = options.subtitleFallback ?? false;
+     // Movie 8+2: default to MOVIE_SEARCH_BUDGET (10) with a reserve at 8 when the
+     // subtitle fallback is on; otherwise the normal hard-8 (no reserve zone).
+     this.searchBudget =
+@@ -645,19 +650,34 @@
+       : `same link as ${hold.owner}, which is being transferred right now — wait for that result and inspect it instead of transferring again`;
+   }
+ 
+-  private fateOf(fileIds: Iterable<string>): { kept: number; thrownAway: number } {
+-    let kept = 0;
+-    let thrownAway = 0;
+-    for (const id of fileIds) {
+-      if (this.filePlace.get(id) === "kept") kept += 1;
+-      else thrownAway += 1;
+-    }
+-    return { kept, thrownAway };
+-  }
++  private fateOf(fileIds: Iterable<string>): { kept: number; thrownAway: number; pendingReview?: number } {
++    let kept = 0, thrownAway = 0, pendingReview = 0;
++    const retained = new Set(this.pendingReviewFileIds());
++    for (const id of fileIds) {
++      if (this.filePlace.get(id) === "kept") kept += 1;
++      else if (retained.has(id)) pendingReview += 1;
++      else thrownAway += 1;
++    }
++    return { kept, thrownAway, ...(pendingReview ? { pendingReview } : {}) };
++  }
++
++  /** Unclassified files are not proof of a bad resource. Keep scoped staging only,
++   * never scan or alter a user's independent library. */
++  pendingReviewFileIds(): string[] {
++    if (!this.preserveUnconfirmedStaging || this.isMovieRun() || this.isCoverageMet() || this.leftoverDiscarded) return [];
++    return [...this.filePlace].filter(([, place]) => place === "staging").map(([id]) => id);
++  }
++
++  /** Names parallel to the attempt ids; omit if any name could not be read back. */
++  materializedNamesOf(fileIds: readonly string[]): string[] | undefined {
++    if (!fileIds.length) return undefined;
++    const names = fileIds.map((id) => this.materializedNames.get(id));
++    return names.every((name): name is string => name !== undefined) ? names : undefined;
++  }
+ 
+   /** What became of the files one candidate materialized. Files still in staging
+    *  count as thrown away — this is read after the run, for the reflection. */
+-  materializedFate(candidateId: string): { kept: number; thrownAway: number } {
++  materializedFate(candidateId: string): { kept: number; thrownAway: number; pendingReview?: number } {
+     const ids: string[] = [];
+     for (const [fileId, owner] of this.materializedBy) {
+       if (owner === candidateId) ids.push(fileId);
+@@ -669,7 +689,7 @@
+    *  are keyed by the provider's real candidate id, not the agent's alias).
+    *  Supports both raw provider file ids and MultiDriveStorageV2 scoped `<storageId>::<id>`
+    *  ids. Undefined when this run did not materialize any of them. */
+-  materializedFateOf(fileIds: readonly string[]): { kept: number; thrownAway: number } | undefined {
++  materializedFateOf(fileIds: readonly string[]): { kept: number; thrownAway: number; pendingReview?: number } | undefined {
+     const resolved: string[] = [];
+     for (const rawId of fileIds) {
+       if (this.materializedBy.has(rawId)) {
+@@ -1062,8 +1082,11 @@
+     // An empty id list landed nothing, even when the status says succeeded.
+     if (attempt.materializedFileIds.length > 0) this.keepLink(input.candidateId);
+     else this.releaseLink(input.candidateId);
+-    const staging = await this.listTreeOf(this.stagingDirectoryId);
+-    // A systemic block ONLY when nothing actually landed — a provider can mark an
++    const staging = await this.listTreeOf(this.stagingDirectoryId);
++    for (const file of staging) {
++      if (this.materializedBy.has(file.id)) this.materializedNames.set(file.id, file.path.slice(0, 2048));
++    }
++    // A systemic block ONLY when nothing actually landed — a provider can mark an
+     // attempt failed yet materialize files (e.g. quark); the truth is the landing
+     // point (staging / materializedFileIds), not the status flag.
+     const nothingLanded = staging.length === 0 && attempt.materializedFileIds.length === 0;
+@@ -1314,10 +1337,17 @@
+     if (!directoryId) {
+       throw new Error(`SANDBOX: no ${input.directory} handle configured`);
+     }
+-    const present = new Set(
+-      (await this.listTreeOf(directoryId)).map((file) => file.id),
+-    );
+-    const outOfScope = input.fileIds.filter((fileId) => !present.has(fileId));
++    const tree = await this.listTreeOf(directoryId);
++    const present = new Set(tree.map((file) => file.id));
++    if (this.preserveUnconfirmedStaging && input.directory === "staging" && !this.isMovieRun() && !this.isCoverageMet()) {
++      const requested = new Set(input.fileIds);
++      const media = tree.filter((file) => requested.has(file.id) && (file.isVideo || file.isSubtitle));
++      if (media.length > 0) {
++        this.recordExternalAuditEvent({ type: "staging_delete_guarded", message: `已阻止删除 ${media.length} 个待核验媒体文件；本次获取尚未完成`, data: { fileCount: media.length } });
++        throw new Error("SANDBOX_STAGING_REVIEW_REQUIRED: incomplete coverage; do not delete staged videos/subtitles. Move and confirm verified episodes; leave ambiguous files in staging and finish for review.");
++      }
++    }
++    const outOfScope = input.fileIds.filter((fileId) => !present.has(fileId));
+     if (outOfScope.length > 0) {
+       throw new Error(`SANDBOX_FILES_NOT_IN_${input.directory.toUpperCase()}: ${outOfScope.join(",")}`);
+     }
+@@ -1336,10 +1366,10 @@
+ 
+   /** File ids still only in staging because their move failed. Read-only. */
+   unmovedStagingFileIds(): string[] {
+-    return [...this.unmovedFileIds];
+-  }
+-
+-  /** Record the episodes the agent declares obtained — the agent's FINAL action,
++    return [...new Set([...this.unmovedFileIds, ...this.pendingReviewFileIds()])];
++  }
++
++  /** Record the episodes the agent declares obtained — the agent's FINAL action,
+    *  pure agent judgment. The system does NOT mechanically re-read 115 to verify
+    *  a backing file exists (§12, 2026-06-15): move/flatten already force-reread
+    *  and handed the truth back; the mark is reversible; and §1.13 has the agent
+@@ -1397,8 +1427,14 @@
+         `SANDBOX_STAGING_HOLDS_UNMOVED: ${ids.length} file(s) whose move failed are still in staging (${ids.join(", ")}) — move them into their season with moveToSeason, or deleteFiles them on purpose, before discarding staging`,
+       );
+     }
+-    const removed = await this.storage.removeDirectory({ directoryId: this.stagingDirectoryId });
+-    this.leftoverDiscarded = true;
++    if (this.preserveUnconfirmedStaging && !this.isCoverageMet()) {
++      const staged = await this.listTreeOf(this.stagingDirectoryId);
++      if (this.pendingReviewFileIds().length > 0 || staged.some((file) => file.isVideo || file.isSubtitle)) {
++        throw new Error("SANDBOX_STAGING_REVIEW_REQUIRED: do not discard incomplete TV staging; retain unclassified media and finish.");
++      }
++    }
++    const removed = await this.storage.removeDirectory({ directoryId: this.stagingDirectoryId });
++    this.leftoverDiscarded = true;
+     return removed;
+   }
+ 
+@@ -1460,7 +1496,7 @@
+    *  (the step cap and the recovery turn still end it; finalizeReplacement then records
+    *  the rest as not_found, and a message whose episodes were never identified is
+    *  answered as unidentified). */
+-  async declareFinish(): Promise<Awaited<ReturnType<TaskSandbox["finish"]>>> {
++  async declareFinish(): Promise<Awaited<ReturnType<TaskSandbox["finish"]>> & { pendingReview?: number }> {
+     if (this.replace) {
+       const nothingRequested = this.replace.hasMessages && this.replaceEpisodes().length === 0;
+       if (nothingRequested || (this.replace.untaggedMessages > 0 && !this.identifiedThisRun())) {
+@@ -1475,10 +1511,12 @@
+         );
+       }
+     }
+-    return this.finish();
+-  }
+-
+-  /** Requested or rejected episodes with no reportReplacement yet, in request order. */
++    const result = await this.finish();
++    const pendingReview = this.pendingReviewFileIds().length;
++    return { ...result, ...(pendingReview > 0 ? { pendingReview } : {}) };
++  }
++
++  /** Requested or rejected episodes with no reportReplacement yet, in request order. */
+   private unreportedReplaceEpisodes(): string[] {
+     return this.replaceEpisodes().filter((e) => !this.reportedEpisodes.has(e));
+   }
+diff --git a/packages/workflow/src/acquisition-v2/orchestrator.ts b/packages/workflow/src/acquisition-v2/orchestrator.ts
+--- a/packages/workflow/src/acquisition-v2/orchestrator.ts
++++ b/packages/workflow/src/acquisition-v2/orchestrator.ts
+@@ -379,9 +379,10 @@
+           now: memoryNow,
+         }
+       : undefined;
+-  const sandbox = new TaskSandbox({
+-    provider,
+-    storage,
++  const sandbox = new TaskSandbox({
++    provider,
++    storage,
++    preserveUnconfirmedStaging: request.target.kind === "tv" && !userRequest,
+     // The agent names aliases, never urls. Two PanSou titles of one share only
+     // meet here, via the registry the provider recorded them under.
+     linkOf: (id) => resourceLinkKey(String(registry.get(id)?.providerPayload?.["url"] ?? "")),
+@@ -765,16 +766,26 @@
+   // same AcquisitionOutcome shape the old serial path persisted. No episode
+   // mapping (§1.13): the decision records what was selected/observed, not a
+   // fileId↔episode map.
+-  const transferAttempts = storage.attempts().map((attempt) => {
+-    const fate = sandbox.materializedFateOf(attempt.materializedFileIds);
+-    return fate ? { ...attempt, fate } : attempt;
+-  });
++  const transferAttempts = storage.attempts().map((attempt) => {
++    const fate = sandbox.materializedFateOf(attempt.materializedFileIds);
++    const materializedNames = attempt.materializedNames ?? sandbox.materializedNamesOf(attempt.materializedFileIds);
++    return { ...attempt, ...(fate ? { fate } : {}), ...(materializedNames ? { materializedNames } : {}) };
++  });
+   const resourceSnapshots = provider.snapshots();
+ 
+   // Post-run reflection: best-effort, never changes the outcome.
+   // A staging recovery is not an acquisition the next run should learn from.
+-  if (memoryBinding && !request.stagingRecovery) {
+-    let effectiveReflectionDrive = memoryDrive;
++  // A failed admission does not establish that the source is bad. Avoid writing
++  // durable negative memory from unresolved transfer evidence.
++  const unresolvedTransfer = transferAttempts.some((attempt) =>
++    (attempt.fate?.pendingReview ?? 0) > 0 ||
++    (result.coverage.obtained.length === 0 && attempt.materializedFileIds.length > 0));
++  if (unresolvedTransfer && memoryBinding) sandbox.recordExternalAuditEvent({
++    type: "memory_reflection_skipped_unconfirmed",
++    message: "本次已有转存但入库结果未确认，不据此写入资源避用记忆",
++  });
++  if (memoryBinding && !request.stagingRecovery && !unresolvedTransfer) {
++    let effectiveReflectionDrive = memoryDrive;
+     let effectiveReflectionBrand = request.storageProvider;
+     if (storage instanceof MultiDriveStorageV2) {
+       const keptStorageIds = new Set<string>();
+diff --git a/packages/workflow/src/acquisition-v2/agent-loop-guards.ts b/packages/workflow/src/acquisition-v2/agent-loop-guards.ts
+--- a/packages/workflow/src/acquisition-v2/agent-loop-guards.ts
++++ b/packages/workflow/src/acquisition-v2/agent-loop-guards.ts
+@@ -192,8 +192,9 @@
+       continue;
+     }
+     for (const result of step.toolResults ?? []) {
+-      const output = result.output as { error?: unknown; coverageMet?: unknown } | undefined;
+-      if (output && output.error === undefined && output.coverageMet === true) {
++      const output = result.output as { error?: unknown; coverageMet?: unknown; pendingReview?: unknown } | undefined;
++      if (output && output.error === undefined && (output.coverageMet === true ||
++        (typeof output.pendingReview === "number" && output.pendingReview > 0))) {
+         return true;
+       }
+     }
+diff --git a/packages/workflow/src/acquisition-v2/task-agents.ts b/packages/workflow/src/acquisition-v2/task-agents.ts
+--- a/packages/workflow/src/acquisition-v2/task-agents.ts
++++ b/packages/workflow/src/acquisition-v2/task-agents.ts
+@@ -479,7 +479,7 @@
+   return runAcquisitionAgent({
+     sandbox,
+     model,
+-    system: buildTvAnimeSystemPrompt(promptOptions),
++    system: buildTvAnimeSystemPrompt(promptOptions) + "\n\nAutomatic TV/anime safety override: when coverage is incomplete, do not delete or discard potentially useful staged videos/subtitles. Move and mark only verified files, leave unresolved files in staging for review, then finish. Unconfirmed admission is NOT evidence of a bad share. Do not repeatedly retry a refused cleanup.",
+     prompt,
+     ...(promptOptions.stagingRecovery ? { stagingRecovery: true } : {}),
+     ...(promptOptions.storageProvider === undefined ? {} : { storageProvider: promptOptions.storageProvider }),
+diff --git a/packages/workflow/src/acquisition-v2/directory-lifecycle.ts b/packages/workflow/src/acquisition-v2/directory-lifecycle.ts
+--- a/packages/workflow/src/acquisition-v2/directory-lifecycle.ts
++++ b/packages/workflow/src/acquisition-v2/directory-lifecycle.ts
+@@ -263,7 +263,7 @@
+ export function stagingKeptAuditEvent(event: StagingKeptUnmoved): AuditEvent {
+   return {
+     type: "staging_kept_unmoved_files",
+-    message: `staging 目录里还有 ${event.fileCount} 个移动失败、没进季目录的文件，已保留不删：${event.stagingDirectoryId}`,
++    message: `staging 目录里还有 ${event.fileCount} 个待核验或移动失败的文件，已保留不删：${event.stagingDirectoryId}`,
+     data: {
+       stagingDirectoryId: event.stagingDirectoryId,
+       showDirectoryId: event.showDirectoryId,
+diff --git a/packages/workflow/tests/v2-sandbox-file-fate.test.ts b/packages/workflow/tests/v2-sandbox-file-fate.test.ts
+--- a/packages/workflow/tests/v2-sandbox-file-fate.test.ts
++++ b/packages/workflow/tests/v2-sandbox-file-fate.test.ts
+@@ -344,7 +344,7 @@
+ }
+ 
+ describe("runAcquisitionV2 — reflection digest carries file fate", () => {
+-  it("tells the reflection that a TV transfer left in staging was thrown away", async () => {
++  it("keeps unresolved TV transfers for review and does not learn a false negative", async () => {
+     const store = new InMemoryWorkflowRepository();
+     const provider: ResourceProvider = {
+       search: async ({ keyword }) => ({
+@@ -407,7 +407,7 @@
+       memory: { store, accountId: "acct_1", now: () => "2026-09-27T00:00:00.000Z" },
+     });
+ 
+-    expect(reflectionPrompt).toContain("黄泉的使者 (2026) → succeeded (2 files: 0 kept, 2 thrown away)");
++    expect(reflectionPrompt).toBe("");
+   });
+ 
+   it("writes fate onto outcome attempts that materialized files, and leaves it off one that landed nothing", async () => {
+@@ -477,7 +477,7 @@
+     });
+ 
+     const [kept, empty] = result.outcome.transferAttempts;
+-    expect(kept).toMatchObject({ candidateId: "cand_mix", fate: { kept: 1, thrownAway: 1 } });
++    expect(kept).toMatchObject({ candidateId: "cand_mix", fate: { kept: 1, thrownAway: 0, pendingReview: 1 } });
+     expect(empty).toMatchObject({ candidateId: "cand_empty", materializedFileIds: [] });
+     expect(empty).not.toHaveProperty("fate");
+   });

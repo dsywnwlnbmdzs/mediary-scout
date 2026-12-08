@@ -25,3 +25,7 @@ The optional-service proxy never configures the global fetch dispatcher. The aut
 ### Patch 7 — OpenAI Responses and offline configuration
 
 AI model settings now select Chat Completions (legacy default) or native OpenAI Responses API, optional reasoning effort, and explicit response storage (off by default). Responses uses the pinned AI SDK 6 provider 3.0.69 and the same opt-in transport and proxy as Chat Completions. Existing provider settings retain their protocol; resetting restores the disabled author preset. Official GPT-6 Luna Chat Completions is restricted to reasoning none. Form validation returns inline messages; disabled AI pauses acquisition and AI patrol without claiming tasks. Independent custom media scans and playback remain unchanged.
+
+### Patch 8 — Acquisition progress and staged-file protection
+
+Automatic TV/anime tasks preserve unresolved staged media when coverage is incomplete and do not learn a negative resource memory from unconfirmed transfers. Progress uses confirmed coverage and completed tool results rather than an estimated phase percentage. Notifications distinguish transferred-but-unconfirmed files, unsuccessful transfers, unselected candidates, and empty searches. The independent custom media library remains read-only and excluded from acquisition; media streaming and redirect logic is unchanged. Memory reflection is bounded to 90 seconds.
