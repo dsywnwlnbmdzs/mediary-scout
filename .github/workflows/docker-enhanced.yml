@@ -153,7 +153,7 @@ jobs:
         run: |
           npm ci
           npm run build:workflow
-          npx vitest run packages/workflow/tests/custom-media-library.test.ts packages/workflow/tests/custom-media-library-catalog.test.ts packages/workflow/tests/custom-media-library-paging.test.ts
+          npx vitest run packages/workflow/tests/custom-media-library.test.ts packages/workflow/tests/custom-media-library-catalog.test.ts packages/workflow/tests/custom-media-library-paging.test.ts packages/workflow/tests/quark-tv.test.ts packages/workflow/tests/custom-media-capacity.test.ts
       - uses: docker/setup-buildx-action@v4.4.1
       - name: Build native image for smoke testing
         uses: docker/build-push-action@v7.4.0

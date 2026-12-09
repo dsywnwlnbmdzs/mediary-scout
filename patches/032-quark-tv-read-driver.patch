@@ -1,0 +1,76 @@
+diff --git a/apps/web/lib/workflow-runtime.ts b/apps/web/lib/workflow-runtime.ts
+--- a/apps/web/lib/workflow-runtime.ts
++++ b/apps/web/lib/workflow-runtime.ts
+@@ -1,3 +1,4 @@
++import { useQuarkTvReads } from "./quark-tv-runtime";
+ import { createHash, randomBytes } from "node:crypto";
+ import type { LanguageModel } from "ai";
+ import { isAgentMemoryEnabled } from "./agent-memory-server";
+@@ -2746,7 +2747,7 @@
+     (cid): cid is string => Boolean(cid),
+   );
+   const brand = isRegisteredStorageProvider(storage.provider) ? getStorageBrand(storage.provider) : null;
+-  return createExecutorForBrand({
++  const executor = createExecutorForBrand({
+     provider: storage.provider,
+     cookie,
+     ...(credential !== null ? { credential } : {}),
+@@ -2756,6 +2757,7 @@
+       ? { onCredentialRefresh: makeTokenPersister(storage.accountId, storage.id, storage.provider) }
+       : {}),
+   });
++  return useQuarkTvReads(executor,storage,getWorkflowRepository());
+ }
+ 
+ /** Build a gently-paced StorageExecutor for bulk read-only library indexing (e.g.
+@@ -2767,7 +2769,7 @@
+     (cid): cid is string => Boolean(cid),
+   );
+   const brand = isRegisteredStorageProvider(storage.provider) ? getStorageBrand(storage.provider) : null;
+-  return createExecutorForBrand({
++  const executor = createExecutorForBrand({
+     provider: storage.provider,
+     cookie,
+     ...(credential !== null ? { credential } : {}),
+@@ -2781,6 +2783,7 @@
+       ? { onCredentialRefresh: makeTokenPersister(storage.accountId, storage.id, storage.provider) }
+       : {}),
+   });
++  return useQuarkTvReads(executor,storage,getWorkflowRepository());
+ }
+ 
+ /**
+diff --git a/apps/web/app/settings/page.tsx b/apps/web/app/settings/page.tsx
+--- a/apps/web/app/settings/page.tsx
++++ b/apps/web/app/settings/page.tsx
+@@ -9,6 +9,7 @@
+ import { AddDriveBrandTabs } from "../../components/add-drive-brand-tabs";
+ import { TestConnectionButton } from "../../components/test-connection-button";
+ import { UnbindStorageButton } from "../../components/unbind-storage-button";
++import { QuarkTvConnect } from "../../components/quark-tv-connect";
+ import { PushNotificationForm } from "../../components/push-notification-form";
+ import { MediaServerRefreshForm } from "../../components/media-server-refresh-form";
+ import { VirtualEmbyPanel } from "../../components/virtual-emby-panel";
+@@ -824,6 +825,7 @@
+                   <TestConnectionButton storageId={drive.id} />
+                   <UnbindStorageButton storageId={drive.id} label={providerLabel(drive.provider)} />
+                 </div>
++                {drive.provider === "quark" ? <QuarkTvConnect storageId={drive.id} /> : null}
+               </div>
+             );
+           })}
+diff --git a/packages/workflow/package.json b/packages/workflow/package.json
+--- a/packages/workflow/package.json
++++ b/packages/workflow/package.json
+@@ -28,6 +28,11 @@
+     "./media-server-refresh": {
+       "types": "./dist/media-server-refresh.d.ts",
+       "default": "./dist/media-server-refresh.js"
++    },
++    "./quark-tv": {
++      "types": "./dist/quark-tv-client.d.ts",
++      "import": "./dist/quark-tv-client.js",
++      "default": "./dist/quark-tv-client.js"
+     }
+   },
+   "dependencies": {
