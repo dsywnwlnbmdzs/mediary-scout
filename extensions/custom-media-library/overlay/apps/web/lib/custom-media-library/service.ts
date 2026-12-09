@@ -356,6 +356,7 @@ export async function manuallyMatchCustomMedia(accountId:string,input:CustomManu
       if(!current)return {ok:false,message:"网盘绑定已改变，请重新扫描。"};
       const resolution:Extract<CustomMediaResolution,{status:"matched"}>={fileId:input.fileId,status:"matched",source:"manual",details,seasonNumber:season,episodeNumber:episode};
       const saved=await s.store.setManualResolution(root,resolution,client);
+      if(saved)invalidateEmbyCatalog(accountId);
       return saved?{ok:true,message:"已匹配："+details.title.title}:{ok:false,message:"索引已变化，请刷新后重试。"};
     } catch {
       return {ok:false,message:"无法验证 TMDB 影视信息或保存匹配，请检查元数据服务。"};

@@ -161,16 +161,14 @@ diff --git a/packages/workflow/src/virtual-emby.ts b/packages/workflow/src/virtu
      ensureVirtualEmbyImageSecret(ctx.repository),
    ]);
    const dtoCtx: DtoContext = { serverId, imageSecret, accountId: account.id, token, nowMs };
-@@ -2570,7 +2672,8 @@
-       };
-     } catch (error) {
-       lastError = error;
--      if (isDriveFileNotFoundError(error)) {
-+      if (isDriveFileNotFoundError(error)) {
+@@ -2593,6 +2695,7 @@
+             verifiedAt: nowIso,
+           });
+         }
 +        ctx.catalogCache?.invalidate(copy.storage.accountId);
-         // Lazy invalidation: prune ONLY this missing fileId (or tombstone the row if it
-         // was the last fileId on this drive; never flips episode_states.obtained so patrol
-         // won't re-download user-deleted files), then automatically fail over to sibling copies!
+         continue;
+       }
+       allMissingOnDrive = false;
 diff --git a/apps/web/lib/virtual-emby-proxy.ts b/apps/web/lib/virtual-emby-proxy.ts
 --- a/apps/web/lib/virtual-emby-proxy.ts
 +++ b/apps/web/lib/virtual-emby-proxy.ts

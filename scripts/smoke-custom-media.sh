@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Run only on disposable GitHub Actions smoke containers; never against a user DB.
 set -Eeuo pipefail
+# Keep the failing assertion identifiable without logging headers, tokens or bodies.
+stage=guard
+trap 'rc=$?; printf "SMOKE_FAILED stage=%s line=%s exit=%s\n" "$stage" "$LINENO" "$rc" >&2' ERR
 [[ "$CI" == true && "$GITHUB_ACTIONS" == true ]]
 docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' smoke-db | grep -Fxq 'POSTGRES_PASSWORD=smoke-only'
 docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' smoke-web | grep -Fxq 'MEDIA_TRACK_POSTGRES_URL=postgres://mediatrack:smoke-only@smoke-db:5432/mediatrack'
@@ -61,6 +64,8 @@ emby_get() {
   shift 2
   curl -fsS --max-time 45 -H "X-Emby-Token: $token" "$@" "$base/emby/$path"
 }
+stage=web_library
+echo "SMOKE_STAGE=$stage"
 web_get '/?tab=library' "$tmp/home.html"
 grep -Fq 'PreviewSmokeMovie' "$tmp/home.html"
 grep -Fq 'PreviewSmokeSeries' "$tmp/home.html"
@@ -68,12 +73,16 @@ grep -Fq 'PreviewSmokeAnime' "$tmp/home.html"
 if grep -Fq 'PreviewSmokeGuest' "$tmp/home.html"; then
   echo "Guest item leaked to owner library" >&2; exit 1
 fi
+stage=web_detail
+echo "SMOKE_STAGE=$stage"
 web_get '/show/900001?from=library&t=movie' "$tmp/detail.html"
 grep -Fq 'PreviewSmokeMovie' "$tmp/detail.html"
 grep -Fq 'movie115a.mkv' "$tmp/detail.html"
 grep -Fq 'movie115b.mkv' "$tmp/detail.html"
 grep -Fq 'moviequark.mkv' "$tmp/detail.html"
 grep -Fq '播放此版本' "$tmp/detail.html"
+stage=emby_catalog
+echo "SMOKE_STAGE=$stage"
 emby_get "$owner_token" 'Items/Counts' | jq -e '.MovieCount==1 and .SeriesCount==2 and .EpisodeCount==3' >/dev/null
 emby_get "$owner_token" 'Items?Ids=mov_900001' > "$tmp/movie.json"
 jq -e '.TotalRecordCount==1 and .Items[0].Name=="PreviewSmokeMovie" and (.Items[0].MediaSources|map(.Size)|sort)==[11000,22000,33000] and (.Items[0].MediaSources|map(.Id)|unique|length)==3 and (.Items[0].MediaSources|all(.[];.DirectStreamUrl|contains("MediaSourceId=")))' "$tmp/movie.json" >/dev/null
@@ -82,10 +91,31 @@ jq -e '.TotalRecordCount==1 and (.Items[0].MediaSources|map(.Size)|sort)==[11000
 emby_get "$guest_token" 'Items?Ids=mov_900001,mov_900004' | jq -e '.TotalRecordCount==1 and .Items[0].Name=="PreviewSmokeGuest"' >/dev/null
 emby_get "$owner_token" 'Items?Ids=mov_900004' | jq -e '.TotalRecordCount==0' >/dev/null
 # Simulate an independently marked missing file and ensure the remaining versions
-# are still advertised. This does not delete a remote file.
+# are still advertised. This direct SQL write intentionally bypasses the application
+# invalidation hooks. It must become visible within the 20s catalog TTL plus a small
+# scheduling margin. Normal application writes are separately tested for immediate
+# invalidation. This does not delete a remote file.
+stage=external_sql_cache_expiry
+echo "SMOKE_STAGE=$stage"
 sql -c "UPDATE custom_media_library_snapshots SET snapshot=jsonb_set(snapshot,'{missingFileIds}','[\"movie115a\"]'::jsonb) WHERE account_id='acct_default' AND storage_id='smoke115' AND media_type='movie'" >/dev/null
-emby_get "$owner_token" 'Items?Ids=mov_900001' | jq -e '(.Items[0].MediaSources|map(.Size)|sort)==[22000,33000]' >/dev/null
+deadline=$((SECONDS+25))
+while :; do
+  # Preserve HTTP and JSON failures as hard failures, rather than treating them
+  # as ordinary stale catalog results.
+  emby_get "$owner_token" 'Items?Ids=mov_900001' > "$tmp/after-missing.json"
+  jq -e '.TotalRecordCount==1 and .Items[0].Name=="PreviewSmokeMovie"' "$tmp/after-missing.json" >/dev/null
+  if jq -e '(.Items[0].MediaSources|map(.Size)|sort)==[22000,33000]' "$tmp/after-missing.json" >/dev/null; then
+    break
+  fi
+  # Only the exact old cached response is permitted while waiting for expiry.
+  jq -e '(.Items[0].MediaSources|map(.Size)|sort)==[11000,22000,33000]' "$tmp/after-missing.json" >/dev/null
+  [[ "$SECONDS" -lt "$deadline" ]]
+  sleep 1
+done
+echo "SMOKE_CACHE_EXPIRY_OK"
 [[ "$(sql -tAc 'SELECT (SELECT count(*) FROM tracked_seasons)+(SELECT count(*) FROM workflow_runs)+(SELECT count(*) FROM episode_copies)')" == 0 ]]
+stage=local_media
+echo "SMOKE_STAGE=$stage"
 web_get '/?tab=library&type=other&otherq=PreviewLocalClip' "$tmp/other.html"
 grep -Fq 'PreviewLocalClip.smoke115' "$tmp/other.html"
 grep -Fq 'PreviewLocalClip.smokequark' "$tmp/other.html"
@@ -94,11 +124,15 @@ jq -e '.TotalRecordCount==2 and all(.Items[];(.Id|startswith("local_")) and .Pro
 local_id=$(jq -r '.Items[]|select(.Name|contains("smoke115"))|.Id' "$tmp/other.json")
 emby_get "$owner_token" 'Items?ParentId=lib_other&Recursive=true&IncludeItemTypes=Video' -H 'CF-Ray: smoke-remote' | jq -e '.TotalRecordCount==1 and (.Items[0].Name|contains("smoke115"))' >/dev/null
 emby_get "$guest_token" "Items?Ids=$local_id" | jq -e '.TotalRecordCount==0' >/dev/null
+stage=local_progress_immediate_invalidation
+echo "SMOKE_STAGE=$stage"
 emby_get "$owner_token" 'Sessions/Playing/Progress' -X POST -H 'Content-Type: application/json' --data "{\"ItemId\":\"$local_id\",\"PositionTicks\":120000000,\"RunTimeTicks\":1000000000}" >/dev/null
 emby_get "$owner_token" "Items?Ids=$local_id" | jq -e '.Items[0].UserData.PlaybackPositionTicks==120000000' >/dev/null
 [[ "$(sql -tAc 'SELECT count(*) FROM custom_media_local_progress')" == 1 ]]
 # Optional third-party services are disabled on a fresh database. Image routes
 # must never redirect to an external server when the online service is off.
+stage=artwork
+echo "SMOKE_STAGE=$stage"
 web_get '/settings?tab=privacy' "$tmp/privacy.html"
 grep -Fq '第三方服务与隐私' "$tmp/privacy.html"
 image_status=$(curl -sS --max-time 20 -o "$tmp/image.out" -D "$tmp/image.headers" -w '%{http_code}' "$base/emby/Items/mov_900001/Images/Primary")
@@ -110,6 +144,8 @@ image_status=$(curl -sS --max-time 20 -o "$tmp/image.out" -D "$tmp/image.headers
 grep -qi '^content-type: image/png' "$tmp/image.headers"
 ! grep -qi '^location:' "$tmp/image.headers"
 # With connected drives and every optional service disabled, no model is built.
+stage=idle_workflows
+echo "SMOKE_STAGE=$stage"
 web_get '/api/workflows/run-next' "$tmp/idle.json"
 jq -e '.status=="idle"' "$tmp/idle.json" >/dev/null
 web_get '/api/workflows/run-type3?force=1' "$tmp/patrol.json"

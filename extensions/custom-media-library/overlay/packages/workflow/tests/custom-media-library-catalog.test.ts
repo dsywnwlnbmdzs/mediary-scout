@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  DEFAULT_ACCOUNT_ID, DriveFileNotFoundError, InMemoryWorkflowRepository,
+  DEFAULT_ACCOUNT_ID, DriveFileNotFoundError, InMemoryWorkflowRepository, VirtualEmbyCatalogCache,
   encodeEmbyMediaSourceId, ensureVirtualEmbyToken, handleVirtualEmbyRequest,
   setVirtualEmbyEnabled, projectCustomMedia, withCustomMediaCatalog,
   type CustomLibrarySnapshot, type CustomMediaFile, type MediaTitle,
@@ -95,10 +95,15 @@ describe("Custom media Virtual Emby read adapter",()=>{
       if(fileId==="f1")throw new DriveFileNotFoundError("pan115",fileId);
       return {url:"https://example.com/"+fileId,headers:{},supportsRedirect:true};
     });
-    const stream=await handleVirtualEmbyRequest(req("Videos/mov_42/stream",undefined,{MediaSourceId:encodeEmbyMediaSourceId("s115","f1")}),{repository,resolveDownloadLink:resolve});
+    const catalogCache=new VirtualEmbyCatalogCache({ttlMs:20_000});
+    const ctx={repository,resolveDownloadLink:resolve,catalogCache};
+    const warm=await handleVirtualEmbyRequest(req("Items/mov_42/PlaybackInfo"),ctx);
+    if(warm.kind!=="json")throw Error("expected JSON");
+    expect((warm.body as {MediaSources:{Id:string}[]}).MediaSources.some(v=>v.Id===encodeEmbyMediaSourceId("s115","f1"))).toBe(true);
+    const stream=await handleVirtualEmbyRequest(req("Videos/mov_42/stream",undefined,{MediaSourceId:encodeEmbyMediaSourceId("s115","f1")}),ctx);
     expect(stream.kind).toBe("redirect");expect(missing).toHaveBeenCalledTimes(1);
     expect((await native.listEpisodeCopies("native-season"))[0]?.fileIds).toEqual(["native-file"]);
-    const pb=await handleVirtualEmbyRequest(req("Items/mov_42/PlaybackInfo"),{repository,resolveDownloadLink:resolve});
+    const pb=await handleVirtualEmbyRequest(req("Items/mov_42/PlaybackInfo"),ctx);
     if(pb.kind!=="json")throw Error("expected JSON");
     expect((pb.body as {MediaSources:{Id:string}[]}).MediaSources.some(v=>v.Id===encodeEmbyMediaSourceId("s115","f1"))).toBe(false);
   });
@@ -113,7 +118,7 @@ describe("Independent unrecognized media",()=>{
     snapshots[1]!.files.push(b);
     const id=localMediaId(account,"s115",a.fileId),qid=localMediaId(account,"sq",b.fileId);
     const resolve=vi.fn(async({fileId}:{fileId:string})=>({url:"https://example.com/"+fileId,headers:{},supportsRedirect:true}));
-    const ctx={repository,resolveDownloadLink:resolve};
+    const ctx={repository,resolveDownloadLink:resolve,catalogCache:new VirtualEmbyCatalogCache({ttlMs:20_000})};
     const res=await handleVirtualEmbyRequest(req("Items",undefined,{ParentId:"lib_other",Recursive:"true",IncludeItemTypes:"Video"}),ctx);
     if(res.kind!=="json")throw Error("expected JSON");
     const items=(res.body as {Items:{Id:string;ProviderIds:object}[]}).Items;
