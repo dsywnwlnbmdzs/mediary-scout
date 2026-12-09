@@ -1,11 +1,11 @@
 // Server runtime only; do not import from browser components.
 import {randomUUID} from "node:crypto";
 import { QuarkTvClient,QuarkTvLogin,QUARK_TV_EXTSCREEN_ENDPOINT,parseQuarkTvCredential,withQuarkTvReads,type QuarkTvCredential } from "@media-track/workflow/quark-tv";
-import type { ConnectedStorage,StorageExecutor,WorkflowRepository,DriveDownloadLinkCache,VirtualEmbyCatalogCache,DriveDirectoryTreeCache } from "@media-track/workflow";
+import type { ConnectedStorage,StorageExecutor,WorkflowRepository,DriveDownloadLinkCache,DriveDirectoryTreeCache } from "@media-track/workflow";
 
 // Invalidate the existing process-wide Emby caches without importing its runtime cycle.
 function invalidatePlayback(storage:ConnectedStorage){
-  const caches=globalThis as typeof globalThis & {__mediaryDownloadLinkCache?:DriveDownloadLinkCache;__mediaryCatalogCache?:VirtualEmbyCatalogCache;__mediaryDirectoryTreeCache?:DriveDirectoryTreeCache};
+  const caches=globalThis as typeof globalThis & {__mediaryDownloadLinkCache?:DriveDownloadLinkCache;__mediaryCatalogCache?:{invalidate(accountId?:string):void};__mediaryDirectoryTreeCache?:DriveDirectoryTreeCache};
   caches.__mediaryDownloadLinkCache?.invalidateStorage(storage.id);
   caches.__mediaryCatalogCache?.invalidate(storage.accountId);
   caches.__mediaryDirectoryTreeCache?.clear();

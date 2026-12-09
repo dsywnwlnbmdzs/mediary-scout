@@ -1,17 +1,15 @@
 import Link from "next/link";
-import {customMediaVersionLabel,buildEmbyItemId,createVirtualEmbyPlaybackToken,encodeEmbyMediaSourceId,formatByteSize,isDirectRedirectStorage,resolvePlaybackStorages} from "@media-track/workflow";
+import {customMediaVersionLabel,buildEmbyItemId,createVirtualEmbyPlaybackToken,encodeEmbyMediaSourceId,formatByteSize} from "@media-track/workflow";
 import {DirectPlayButton} from "../direct-play-button";
 import {BackLink} from "../back-link";
-import {getWorkflowRepository} from "../../lib/workflow-runtime";
 import type {CustomMediaDetail} from "../../lib/custom-media-library/detail";
 
-export async function CustomMediaTitlePanel({detail,auth,allowProxyStreams,standalone,backLabel,backHref}:{
+export function CustomMediaTitlePanel({detail,auth,allowProxyStreams,standalone,backLabel,backHref}:{
   detail:CustomMediaDetail;auth:{accountId:string;masterToken:string}|null;allowProxyStreams:boolean;
   standalone:boolean;backLabel:string;backHref:string;
 }) {
   const {title,files}=detail;
-  const storages=await resolvePlaybackStorages(getWorkflowRepository(),[...new Map(files.map(row=>[row.storage.id,row.storage])).values()]);
-  const directIds=new Set(storages.filter(isDirectRedirectStorage).map(storage=>storage.id));
+  const directIds=new Set(detail.directStorageIds);
   const groups=new Map<string,typeof files>();
   for(const row of files) {
     const code=row.copy.episodeCode;
