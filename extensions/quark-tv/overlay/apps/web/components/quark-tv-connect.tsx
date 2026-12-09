@@ -1,4 +1,5 @@
 "use client";
+import Image from "next/image";
 import {useEffect,useState} from "react";
 type Relay="none"|"configured"|"extscreen";
 type Login={id:string;qr:string;expiresAt:number};
@@ -89,7 +90,7 @@ export function QuarkTvConnect({storageId}:{storageId:string}){
       </label>
       {relay!=="none"&&<label><input type="checkbox" checked={consent} disabled={busy||Boolean(login)} onChange={e=>setConsent(e.target.checked)}/> {relay==="extscreen"?"我同意将扫码授权码和刷新令牌发送到 Extscreen 明文 HTTP 服务，存在截获及第三方访问风险。":"我信任管理员配置的 HTTPS 服务，同意向其发送授权码和刷新令牌。"}</label>}
       <button type="button" disabled={busy||Boolean(login)||relay==="none"||!allowed} onClick={()=>void start()}>获取 TV 登录二维码</button>
-      {login&&<div style={{display:"grid",gap:8,justifyItems:"start"}}><img src={login.qr} alt="夸克 TV 登录二维码" width={230} height={230}/><button type="button" onClick={()=>void cancel()}>取消扫码</button></div>}
+      {login&&<div style={{display:"grid",gap:8,justifyItems:"start"}}><Image src={login.qr} alt="夸克 TV 登录二维码" width={230} height={230} unoptimized/><button type="button" onClick={()=>void cancel()}>取消扫码</button></div>}
       {enabled&&<button type="button" disabled={busy||Boolean(login)||!allowed} onClick={()=>void saveRelay()}>保存续期服务选择</button>}
       <details>
         <summary>手动导入 TV 授权凭据</summary>
