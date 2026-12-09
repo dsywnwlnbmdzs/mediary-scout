@@ -100,6 +100,30 @@ describe("explicit TV OAuth login",()=>{
    await expect(login.poll()).rejects.toThrow("LOGIN_EXPIRED");
    expect(fetcher).toHaveBeenCalledTimes(4);
  });
+ it("retains the QR session across HTTP errors and transient failures before confirmation",async()=>{
+   let polls=0,exchanges=0;
+   const fetcher=vi.fn(async(input:string|URL|Request)=>{
+     const url=new URL(String(input));
+     if(url.pathname==="/oauth/authorize")return Response.json({status:0,qr_data:qr,query_token:"q"});
+     if(url.pathname==="/oauth/code"){
+       expect(url.searchParams.get("query_token")).toBe("q");
+       if(++polls===1)return Response.json({status:401},{status:401});
+       if(polls===2)throw Error("temporary network failure");
+       if(polls===3)return Response.json({status:-1,errno:1});
+       return Response.json({status:0,code:"confirmed-code"});
+     }
+     exchanges++;
+     return Response.json({code:200,data:{access_token:"a",refresh_token:"r"}});
+   });
+   const login=new QuarkTvLogin({tokenEndpoint:"https://relay.example.com/token",fetch:fetcher});
+   await login.start();
+   await expect(login.poll()).rejects.toThrow("POLL_RETRY");
+   await expect(login.poll()).rejects.toThrow("POLL_RETRY");
+   expect(await login.poll()).toBeNull();
+   expect(exchanges).toBe(0);
+   expect(await login.poll()).toMatchObject({accessToken:"a",refreshToken:"r"});
+   expect(exchanges).toBe(1);
+ });
  it("requires an explicit legacy HTTP opt-in and never allows another HTTP destination",()=>{
    expect(()=>new QuarkTvLogin({tokenEndpoint:QUARK_TV_EXTSCREEN_ENDPOINT})).toThrow("HTTPS");
    expect(()=>new QuarkTvLogin({tokenEndpoint:"http://other.example/token",allowLegacyHttp:true})).toThrow("HTTPS");

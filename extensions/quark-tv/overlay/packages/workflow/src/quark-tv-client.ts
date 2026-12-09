@@ -111,7 +111,15 @@ export class QuarkTvLogin{
   }
   async poll(beforeExchange:()=>void=()=>{}):Promise<QuarkTvCredential|null>{
     if(!this.queryToken||this.used)throw Error("QUARK_TV_LOGIN_EXPIRED");
-    const response=await this.auth("/oauth/code",{query_token:this.queryToken});
+    let response:Json;
+    try {
+      response=await this.auth("/oauth/code",{query_token:this.queryToken});
+    } catch (error) {
+      // Quark may return non-2xx or time out while the phone has not confirmed.
+      // Only retry the read-only code poll; never replay a token exchange.
+      if(error instanceof Error&&/^(QUARK_TV_REQUEST_FAILED|QUARK_TV_HTTP_\d{3})$/.test(error.message))throw Error("QUARK_TV_POLL_RETRY");
+      throw error;
+    }
     // The unauthenticated polling response may carry a non-zero provider
     // status until the scan is confirmed. Never exchange a numeric status code.
     if((response.status!==undefined&&![0,200].includes(Number(response.status)))||Number(response.errno??0)!==0||typeof response.code!=="string"||!response.code.trim())return null;

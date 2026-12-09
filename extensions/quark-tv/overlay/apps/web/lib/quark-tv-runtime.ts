@@ -39,7 +39,7 @@ type Entry={raw:string;endpoint:string|undefined;client:QuarkTvClient};
 const clients=new Map<string,Entry>();
 const identity=(drive:ConnectedStorage)=>JSON.stringify([drive.accountId,drive.id,drive.providerUid]);
 const sessionKey=(accountId:string,storageId:string)=>JSON.stringify([accountId,storageId]);
-type Pending={id:string;drive:ConnectedStorage;previous:string|null;relay:Relay;login:QuarkTvLogin;expiresAt:number;busy:boolean;nextPoll:number};
+type Pending={id:string;drive:ConnectedStorage;previous:string|null;relay:Relay;login:QuarkTvLogin;expiresAt:number;busy:boolean;nextPoll:number;completed?:boolean};
 const pending=new Map<string,Pending>();
 const TTL=3*60*1000;
 function sweep(){for(const [k,s] of pending)if(s.expiresAt<=Date.now())pending.delete(k);}
@@ -134,13 +134,15 @@ export async function startQuarkTvLogin(repo:WorkflowRepository,accountId:string
   try{
     const qr=await s.login.start();
     if(pending.get(k)!==s||s.expiresAt<=Date.now())throw Error("QUARK_TV_LOGIN_EXPIRED");
-    s.busy=false;return {id:s.id,qr,expiresAt:s.expiresAt};
+    s.expiresAt=Date.now()+TTL;
+    s.busy=false;return {id:s.id,qr,expiresAt:s.expiresAt,expiresInMs:TTL};
   }catch(error){if(pending.get(k)===s)pending.delete(k);throw error;}
 }
 export async function pollQuarkTvLogin(repo:WorkflowRepository,accountId:string,storageId:string,id:string){
   sweep();
   const k=sessionKey(accountId,storageId),s=pending.get(k);
   if(!s||s.id!==id)throw Error("QUARK_TV_LOGIN_EXPIRED");
+  if(s.completed)return {loggedIn:true};
   if(s.busy||s.nextPoll>Date.now())return {loggedIn:false};
   s.busy=true;s.nextPoll=Date.now()+2000;
   const guard=()=>{if(pending.get(k)!==s||s.expiresAt<=Date.now())throw Error("QUARK_TV_LOGIN_EXPIRED");};
@@ -148,11 +150,25 @@ export async function pollQuarkTvLogin(repo:WorkflowRepository,accountId:string,
     const current=await owned(repo,accountId,storageId);
     if(!sameDrive(current,s.drive)||await repo.getAccountSetting(accountId,key(storageId))!==s.previous)throw Error("QUARK_TV_BINDING_CHANGED");
     guard();
-    const credential=await s.login.poll(guard);
+    let credential:QuarkTvCredential|null;
+    try{credential=await s.login.poll(guard);}
+    catch(error){
+      if(error instanceof Error&&error.message==="QUARK_TV_POLL_RETRY"){
+        guard();return {loggedIn:false,retrying:true};
+      }
+      if(error instanceof Error&&error.message==="QUARK_TV_LOGIN_EXPIRED")throw error;
+      throw Error("QUARK_TV_LOGIN_EXCHANGE_FAILED");
+    }
     if(!credential)return {loggedIn:false};
     guard();
-    await saveAuthorized(repo,s.drive,s.previous,credential,s.relay,guard);
-    if(pending.get(k)===s)pending.delete(k);
+    try{await saveAuthorized(repo,s.drive,s.previous,credential,s.relay,guard);}
+    catch(error){
+      if(error instanceof Error&&["QUARK_TV_ACCOUNT_MISMATCH","QUARK_TV_BINDING_CHANGED","QUARK_TV_CREDENTIAL_CHANGED","QUARK_TV_LOGIN_EXPIRED"].includes(error.message))throw error;
+      throw Error("QUARK_TV_LOGIN_VALIDATION_FAILED");
+    }
+    // Retain a successful acknowledgement until expiry so a dropped browser
+    // response can be recovered without exchanging the authorization code again.
+    s.completed=true;
     return {loggedIn:true};
   }catch(error){if(pending.get(k)===s)pending.delete(k);throw error;}
   finally{s.busy=false;}
