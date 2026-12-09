@@ -1,4 +1,4 @@
-# Additional resource providers (development preview)
+# Additional resource providers (patch 9 preview)
  
 The resource search extension adds three opt-in providers to the existing CompositeResourceProvider. No default credentials are supplied. The original drives, transfer verification, media library and acquisition behavior remain unchanged.
 
@@ -11,4 +11,4 @@ All three settings are off by default and use the existing per-service endpoint,
 
 References: TgtoDrive search sources wiki, https://wiki.tgtodrive.top/wiki/search-sources ; HDHive OpenAPI client examples https://github.com/atpx4869/hdhive-bot ; Nullbr SDK https://github.com/iLay1678/nullbr_python ; PanSou API https://github.com/fish2018/pansou ; gying plugin https://github.com/qhdhao13/pansou-hfm/tree/main/plugin/gying .
 
-This is a development change, not a published image. CI and authorized live-provider verification are required before merging or releasing.
+Preview image publication is gated by the existing CI and Docker smoke tests. Authorized live-provider verification is still required for real account use.

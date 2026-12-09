@@ -29,3 +29,7 @@ AI model settings now select Chat Completions (legacy default) or native OpenAI 
 ### Patch 8 — Acquisition progress and staged-file protection
 
 Automatic TV/anime tasks preserve unresolved staged media when coverage is incomplete and do not learn a negative resource memory from unconfirmed transfers. Progress uses confirmed coverage and completed tool results rather than an estimated phase percentage. Notifications distinguish transferred-but-unconfirmed files, unsuccessful transfers, unselected candidates, and empty searches. The independent custom media library remains read-only and excluded from acquisition; media streaming and redirect logic is unchanged. Memory reflection is bounded to 90 seconds.
+
+### Patch 9 — Additional resource search sources
+
+Adds opt-in RE0/HDHive, Nullbr and self-hosted PanSou gying search adapters. All are disabled by default, use the administrator-only external service settings and per-service proxy policy, and feed the existing candidate merge, transfer and verification workflow. RE0 uses manually configured OAuth credentials and retrieves only already-unlocked resources. Nullbr uses the task TMDB ID. SeedHub and OAuth renewal are not implemented. See [resource source configuration](RESOURCE-SOURCES.md). Live provider behavior requires authorized account verification; publication remains gated by preview CI and image smoke tests.
