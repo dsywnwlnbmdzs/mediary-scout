@@ -1,6 +1,6 @@
 import Link from "next/link";
 import {headers} from "next/headers";
-import {customMediaVersionLabel,createVirtualEmbyPlaybackToken,ensureVirtualEmbyToken,encodeEmbyMediaSourceId,formatByteSize,isDirectRedirectProvider,isVirtualEmbyEnabled,localMediaFolders,LOCAL_MEDIA_LIBRARY_ID} from "@media-track/workflow";
+import {customMediaVersionLabel,createVirtualEmbyPlaybackToken,ensureVirtualEmbyToken,encodeEmbyMediaSourceId,formatByteSize,isDirectRedirectStorage,resolvePlaybackStorages,isVirtualEmbyEnabled,localMediaFolders,LOCAL_MEDIA_LIBRARY_ID} from "@media-track/workflow";
 import {getCurrentAccountId,getWorkflowRepository,isRemoteRequest} from "../../lib/workflow-runtime";
 import {getOtherMedia} from "../../lib/custom-media-library/service";
 import {DirectPlayButton} from "../direct-play-button";
@@ -29,6 +29,8 @@ export async function OtherLibrary({storageId,folder,query,page,compact=false}:{
   const repo=getWorkflowRepository();
   const auth=await isVirtualEmbyEnabled(repo)?await ensureVirtualEmbyToken(repo,accountId):null;
   const remote=isRemoteRequest(await headers());
+  const storages=await resolvePlaybackStorages(repo,[...new Map(visibleFiles.map(row=>[row.storage.id,row.storage])).values()]);
+  const directIds=new Set(storages.filter(isDirectRedirectStorage).map(storage=>storage.id));
   return <section className="library-surface">
     <div className="section-heading"><div><h2>其他</h2><p>{rows.length} 个无需 TMDB 即可浏览的视频</p></div>
       <Link className="secondary-button" href={base+"?tab=library"}>全部媒体</Link></div>
@@ -45,7 +47,7 @@ export async function OtherLibrary({storageId,folder,query,page,compact=false}:{
     {visibleFiles.map(row=><div className="drive-card" key={row.id} style={{marginBottom:8}}>
       <strong style={{overflowWrap:"anywhere"}}>{row.name}</strong><p className="panel-note" style={{overflowWrap:"anywhere"}}>{customMediaVersionLabel(row.file.name,row.file.quality)} · {formatByteSize(row.file.sizeBytes)}</p>
       <p className="panel-note" style={{overflowWrap:"anywhere"}}>{row.file.path}</p>
-      {auth&&(!remote||isDirectRedirectProvider(row.storage.provider))?<DirectPlayButton embyItemId={row.id}
+      {auth&&(!remote||directIds.has(row.storage.id))?<DirectPlayButton embyItemId={row.id}
         playbackToken={createVirtualEmbyPlaybackToken({accountId,itemId:row.id,masterToken:auth})}
         mediaSourceId={encodeEmbyMediaSourceId(row.storage.id,row.file.fileId)} label="播放"/>:
         <p className="panel-note">{auth?"此网盘仅限局域网播放":"请先开启虚拟 Emby 服务"}</p>}

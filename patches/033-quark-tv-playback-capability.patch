@@ -1,0 +1,301 @@
+diff --git a/packages/workflow/src/virtual-emby.ts b/packages/workflow/src/virtual-emby.ts
+--- a/packages/workflow/src/virtual-emby.ts
++++ b/packages/workflow/src/virtual-emby.ts
+@@ -35,7 +35,8 @@
+ } from "./domain.js";
+ import { isDriveFileNotFoundError, type DriveDownloadLink } from "./ports.js";
+ import type { TrackedSeasonState, WorkflowRepository } from "./repository.js";
+-import { getStorageBrand, isRegisteredStorageProvider } from "./storage-brands.js";
++import { getStorageBrand, isRegisteredStorageProvider } from "./storage-brands.js";
++import { parseQuarkTvCredential } from "./quark-tv-client.js";
+ import { countUnindexedSeasonsFromLoadedData } from "./virtual-emby-backfill.js";
+ import {LOCAL_MEDIA_LIBRARY_ID,isLocalMediaId,readLocalMedia,localMediaFolders,updateLocalMediaProgress,type LocalMediaEntry,type LocalMediaFolder,type LocalMediaProgress} from "./custom-media-library/local-media.js";
+ import {customMediaVersionLabel} from "./custom-media-library/version-label.js";
+@@ -67,9 +68,40 @@
+ /** True when a storage provider delivers pure HTTP 302 CDN redirects (0 server proxy bandwidth).
+  *  Proxy-only providers (Quark / UC) require our server to stream bytes with rotated `__puus`
+  *  Cookie + Referer headers and are restricted to local-network access (`allowProxyStreams`). */
+-export function isDirectRedirectProvider(provider: string): boolean {
+-  return REDIRECT_PRIORITY_PROVIDERS.has(provider);
+-}
++export function isDirectRedirectProvider(provider: string): boolean {
++  return REDIRECT_PRIORITY_PROVIDERS.has(provider);
++}
++
++type PlaybackStorage = ConnectedStorage & { quarkTvDirect?: boolean };
++
++/** A direct-capability decision is per authorized storage, not per cloud brand. */
++export function isDirectRedirectStorage(storage: Pick<PlaybackStorage, "provider" | "quarkTvDirect">): boolean {
++  return isDirectRedirectProvider(storage.provider) || (storage.provider === "quark" && storage.quarkTvDirect === true);
++}
++
++/** Resolve once per drive per request. Only a binding-matched TV credential enables 302. */
++export async function resolvePlaybackStorage(
++  repo: Pick<WorkflowRepository, "getAccountSetting">, storage: ConnectedStorage,
++): Promise<PlaybackStorage> {
++  if (storage.provider !== "quark") return storage;
++  const raw = await repo.getAccountSetting(storage.accountId, "quark.tv.v1." + storage.id);
++  let quarkTvDirect = false;
++  if (raw && raw !== "disabled") {
++    try {
++      const saved = JSON.parse(raw) as { providerUid?: string; credential?: unknown };
++      if (saved.providerUid === storage.providerUid) {
++        parseQuarkTvCredential(saved.credential);
++        quarkTvDirect = true;
++      }
++    } catch { /* Invalid or stale authorization does not grant remote eligibility. */ }
++  }
++  return { ...storage, quarkTvDirect };
++}
++export async function resolvePlaybackStorages(
++  repo: Pick<WorkflowRepository, "getAccountSetting">, storages: readonly ConnectedStorage[],
++): Promise<PlaybackStorage[]> {
++  return Promise.all(storages.map(storage => resolvePlaybackStorage(repo, storage)));
++}
+ 
+ // ── Settings & Token Helpers ─────────────────────────────────────────────────
+ 
+@@ -627,7 +659,7 @@
+   const allowProxyStreams = options?.allowProxyStreams ?? true;
+   const [trackedStates, storages, driveOrderRaw, progressRows, localRows] = await Promise.all([
+     repo.listTrackedSeasonStates({ accountId, connectedStorageId: null }),
+-    repo.listConnectedStorages(accountId),
++    repo.listConnectedStorages(accountId).then(storages => resolvePlaybackStorages(repo, storages)),
+     repo.getAccountSetting(accountId, DRIVE_ORDER_SETTING_KEY),
+     repo.listPlaybackProgress ? repo.listPlaybackProgress(accountId) : Promise.resolve([]),
+     readLocalMedia(repo,accountId),
+@@ -647,7 +679,7 @@
+ 
+   const eligibleStorages = allowProxyStreams
+     ? storages
+-    : storages.filter((s) => isDirectRedirectProvider(s.provider));
++    : storages.filter(isDirectRedirectStorage);
+   const orderedStorages = sortDrivesByOrder(eligibleStorages, driveOrder);
+   const driveRank = new Map<string, number>();
+   orderedStorages.forEach((s, idx) => driveRank.set(s.id, idx));
+@@ -688,8 +720,8 @@
+         const rankB = driveRank.get(b.storage.id) ?? 9999;
+         if (rankA !== rankB) return rankA - rankB;
+       } else {
+-        const redirA = REDIRECT_PRIORITY_PROVIDERS.has(a.storage.provider) ? 0 : 1;
++        const redirA = isDirectRedirectStorage(a.storage) ? 0 : 1;
+-        const redirB = REDIRECT_PRIORITY_PROVIDERS.has(b.storage.provider) ? 0 : 1;
++        const redirB = isDirectRedirectStorage(b.storage) ? 0 : 1;
+         if (redirA !== redirB) return redirA - redirB;
+         const rankA = driveRank.get(a.storage.id) ?? 9999;
+         const rankB = driveRank.get(b.storage.id) ?? 9999;
+@@ -957,7 +989,10 @@
+     allCopies,
+   ).unindexedSeasons;
+ 
+-  const local=localRows.filter(row=>allowProxyStreams||isDirectRedirectProvider(row.storage.provider));
++  const local=localRows.flatMap(row=>{
++    const storage=storagesById.get(row.storage.id);
++    return storage?[{...row,storage}]:[];
++  });
+   return {
+     localById:new Map(local.map(row=>[row.id,row])),
+     localFolders:localMediaFolders(local),
+@@ -1016,7 +1051,7 @@
+ ): Promise<PlayableCopy[]> {
+   if(isLocalMediaId(itemId)){
+     const row=(await readLocalMedia(repo,accountId)).find(r=>r.id===itemId);
+-    return row?[localCopy(row)]:[];
++    return row?[localCopy({...row,storage:await resolvePlaybackStorage(repo,row.storage)})]:[];
+   }
+   const ref = parseEmbyItemId(itemId);
+   if (!ref || (ref.kind !== "movie" && ref.kind !== "episode")) {
+@@ -1025,7 +1060,7 @@
+   const targetType: MediaType = ref.kind === "movie" ? "movie" : ref.mediaType;
+   const [allStates, storages, driveOrderRaw] = await Promise.all([
+     repo.listTrackedSeasonStates({ accountId, connectedStorageId: null }),
+-    repo.listConnectedStorages(accountId),
++    repo.listConnectedStorages(accountId).then(storages => resolvePlaybackStorages(repo, storages)),
+     repo.getAccountSetting(accountId, DRIVE_ORDER_SETTING_KEY),
+   ]);
+   const matchingStates = allStates.filter((st) => {
+@@ -1161,8 +1196,8 @@
+       const rankB = driveRank.get(b.storage.id) ?? 9999;
+       if (rankA !== rankB) return rankA - rankB;
+     } else {
+-      const redirA = REDIRECT_PRIORITY_PROVIDERS.has(a.storage.provider) ? 0 : 1;
++      const redirA = isDirectRedirectStorage(a.storage) ? 0 : 1;
+-      const redirB = REDIRECT_PRIORITY_PROVIDERS.has(b.storage.provider) ? 0 : 1;
++      const redirB = isDirectRedirectStorage(b.storage) ? 0 : 1;
+       if (redirA !== redirB) return redirA - redirB;
+       const rankA = driveRank.get(a.storage.id) ?? 9999;
+       const rankB = driveRank.get(b.storage.id) ?? 9999;
+@@ -1206,7 +1241,7 @@
+   const labelParts = [`[${shortBrandLabel(copy.storage)}]`];
+   if (copy.quality) labelParts.push(copy.quality);
+   if (copy.sizeBytes !== null && copy.sizeBytes > 0) labelParts.push(formatByteSize(copy.sizeBytes));
+-  const deliveryHint = REDIRECT_PRIORITY_PROVIDERS.has(copy.storage.provider) ? "直链" : "代理";
++  const deliveryHint = isDirectRedirectStorage(copy.storage) ? "直链" : "代理";
+   labelParts.push(deliveryHint);
+   const name = labelParts.join(" · ");
+   // Issue a short-lived, item-scoped playback token so stream/subtitle URLs in DTOs or player history
+@@ -2377,7 +2412,7 @@
+   if (!copy) {
+     return { kind: "json", status: 404, body: { error: `Media source not found: ${input.mediaSourceId}` } };
+   }
+-  if (!input.allowProxyStreams && !isDirectRedirectProvider(copy.storage.provider)) {
++  if (!input.allowProxyStreams && !isDirectRedirectStorage(copy.storage)) {
+     return {
+       kind: "json",
+       status: 403,
+@@ -2475,7 +2510,7 @@
+ 
+   const eligibleCopies = allowProxyStreams
+     ? filteredCopies
+-    : filteredCopies.filter((c) => isDirectRedirectProvider(c.storage.provider));
++    : filteredCopies.filter((c) => isDirectRedirectStorage(c.storage));
+   const skippedProxyCopy = eligibleCopies.length < filteredCopies.length;
+   if (eligibleCopies.length === 0) {
+     return {
+diff --git a/apps/web/lib/title-hub.ts b/apps/web/lib/title-hub.ts
+--- a/apps/web/lib/title-hub.ts
++++ b/apps/web/lib/title-hub.ts
+@@ -5,7 +5,8 @@
+   formatPlaybackProgressLabel,
+   getStorageBrand,
+   getTrackedSeasonStatusView,
+-  isDirectRedirectProvider,
++  isDirectRedirectStorage,
++  resolvePlaybackStorages,
+   isMovieUnreleased,
+   isRegisteredStorageProvider,
+   isUserVisibleWorkflowKind,
+@@ -254,14 +255,14 @@
+     return null;
+   }
+ 
+-  const storages = await repository.listConnectedStorages(scope.accountId);
++  const storages = await resolvePlaybackStorages(repository, await repository.listConnectedStorages(scope.accountId));
+   const storageMetaById = new Map(
+-    storages.map((s) => [s.id, { provider: s.provider, label: s.label }]),
++    storages.map((s) => [s.id, { provider: s.provider, label: s.label, direct: isDirectRedirectStorage(s) }]),
+   );
+   const isStoragePlayable = (id: string): boolean => {
+     const metaInfo = storageMetaById.get(id);
+     if (!metaInfo) return false;
+-    return allowProxyStreams || isDirectRedirectProvider(metaInfo.provider);
++    return allowProxyStreams || metaInfo.direct;
+   };
+ 
+   const dbTitle = trackedStates[0]?.title;
+@@ -467,14 +468,14 @@
+     const driveBadges: EpisodeDriveBadge[] = [];
+     let hasUsableMovieFile = false;
+     let hasDirectPlayableMovieFile = false;
+-    const storages = await repository.listConnectedStorages(scope.accountId);
++    const storages = await resolvePlaybackStorages(repository, await repository.listConnectedStorages(scope.accountId));
+     const storageMetaById = new Map(
+-      storages.map((s) => [s.id, { provider: s.provider, label: s.label }]),
++      storages.map((s) => [s.id, { provider: s.provider, label: s.label, direct: isDirectRedirectStorage(s) }]),
+     );
+     const isStoragePlayable = (id: string): boolean => {
+       const metaInfo = storageMetaById.get(id);
+       if (!metaInfo) return false;
+-      return allowProxyStreams || isDirectRedirectProvider(metaInfo.provider);
++      return allowProxyStreams || metaInfo.direct;
+     };
+     if (repository.obtainedEpisodesForSeason) {
+       const union = await repository.obtainedEpisodesForSeason(movieState.season.id, scope.accountId);
+diff --git a/packages/workflow/src/drive-download-cache.ts b/packages/workflow/src/drive-download-cache.ts
+--- a/packages/workflow/src/drive-download-cache.ts
++++ b/packages/workflow/src/drive-download-cache.ts
+@@ -179,7 +179,21 @@
+     this.entries.delete(key);
+   }
+ 
+-  /** Evict all cached entries (across any UA) for a specific `(storageId, fileId)`. */
++  /** A driver change must retire old links and cancel stale in-flight resolutions. */
++  invalidateStorage(storageId: string): void {
++    const prefix = `${storageId}\u0000`;
++    for (const key of this.entries.keys()) {
++      if (key.startsWith(prefix)) this.entries.delete(key);
++    }
++    for (const [key, entry] of this.inFlight) {
++      if (key.startsWith(prefix)) {
++        this.inFlight.delete(key);
++        entry.controller.abort(new Error("Storage playback driver changed"));
++      }
++    }
++  }
++
++  /** Evict all cached entries (across any UA) for a specific `(storageId, fileId)`. */
+   invalidateFile(storageId: string, fileId: string): void {
+     const prefix = `${storageId}\u0000${fileId}\u0000`;
+     for (const key of [...this.entries.keys()]) {
+diff --git a/packages/workflow/tests/virtual-emby.test.ts b/packages/workflow/tests/virtual-emby.test.ts
+--- a/packages/workflow/tests/virtual-emby.test.ts
++++ b/packages/workflow/tests/virtual-emby.test.ts
+@@ -243,7 +243,36 @@
+   return res.kind === "proxy" || res.kind === "subtitle-proxy" ? 200 : res.status;
+ }
+ 
+-describe("Virtual Emby Server", () => {
++describe("Virtual Emby Server", () => {
++  it("uses the bound Quark TV authorization for remote catalog, source labels and stream eligibility", async () => {
++    const repo = new InMemoryWorkflowRepository();
++    const { ownerToken } = await seedCatalog(repo);
++    const resolveLink = vi.fn(async () => ({ url: "https://cdn.example/video.mkv", headers: {}, supportsRedirect: true }));
++    const ctx = { repository: repo, resolveDownloadLink: resolveLink, allowProxyStreams: false };
++    const request = makeReq("GET", "/Videos/ep_tv_1399_1_2/stream", { token: ownerToken });
++    expect(statusOf(await handleVirtualEmbyRequest(request, ctx))).toBe(403);
++    expect(resolveLink).not.toHaveBeenCalled();
++    const setting = "quark.tv.v1.cs_quark";
++    const credential = {deviceId:"synthetic-device-id",accessToken:"synthetic-access"};
++    await repo.setAccountSetting(DEFAULT_ACCOUNT_ID, setting, JSON.stringify({providerUid:"other-uid",credential}));
++    expect(statusOf(await handleVirtualEmbyRequest(request, ctx))).toBe(403);
++    await repo.setAccountSetting(DEFAULT_ACCOUNT_ID, setting, JSON.stringify({providerUid:"uqk",credential}));
++    const result = await handleVirtualEmbyRequest(request, ctx);
++    expect(result.kind).toBe("redirect");
++    expect(statusOf(result)).toBe(302);
++    const pb = await handleVirtualEmbyRequest(makeReq("POST", "/Items/mov_550/PlaybackInfo", { token: ownerToken }), ctx);
++    expect(pb.kind).toBe("json");
++    if (pb.kind === "json") {
++      const sources = (pb.body as { MediaSources: Array<{Name:string}> }).MediaSources;
++      expect(sources).toHaveLength(2);
++      expect(sources.find(s => s.Name.includes("夸克盘"))?.Name).toContain("直链");
++    }
++    // The remote streaming layer still refuses any link requiring server proxying.
++    expect(statusOf(await handleVirtualEmbyRequest(request, {...ctx, resolveDownloadLink:async()=>({url:"https://cdn.example/video.mkv",headers:{},supportsRedirect:false})}))).toBe(403);
++    await repo.setAccountSetting(DEFAULT_ACCOUNT_ID, setting, "disabled");
++    expect(statusOf(await handleVirtualEmbyRequest(request, ctx))).toBe(403);
++  });
++
+   it("returns 404 for all endpoints when disabled", async () => {
+     const repo = new InMemoryWorkflowRepository();
+     const res = await handleVirtualEmbyRequest(makeReq("GET", "/System/Info/Public"), {
+diff --git a/apps/web/lib/virtual-emby-proxy.ts b/apps/web/lib/virtual-emby-proxy.ts
+--- a/apps/web/lib/virtual-emby-proxy.ts
++++ b/apps/web/lib/virtual-emby-proxy.ts
+@@ -35,7 +35,8 @@
+   type DriveDownloadLink,
+   type PackageTreeFile,
+ } from "@media-track/workflow";
+-import { createPlaybackExecutorForStorage } from "./workflow-runtime";
++import { createPlaybackExecutorForStorage, getWorkflowRepository } from "./workflow-runtime";
++import { isDirectRedirectStorage, resolvePlaybackStorage } from "@media-track/workflow";
+ 
+ const PROXY_CONNECT_TIMEOUT_MS = 25_000;
+ const SUBTITLE_FETCH_TIMEOUT_MS = 15_000;
+@@ -153,10 +154,13 @@
+   cache?: DriveDownloadLinkCache;
+   signal?: AbortSignal;
+ }): Promise<DriveDownloadLink> {
+-  const cache = input.cache ?? getDownloadLinkCache();
+-  const key = buildDriveDownloadCacheKey({
+-    storageId: input.storage.id,
+-    provider: input.storage.provider,
++  const cache = input.cache ?? getDownloadLinkCache();
++  const storage = input.storage.provider === "quark"
++    ? await resolvePlaybackStorage(getWorkflowRepository(), input.storage)
++    : input.storage;
++  const key = buildDriveDownloadCacheKey({
++    storageId: storage.id,
++    provider: storage.provider === "quark" && isDirectRedirectStorage(storage) ? "quark-tv" : storage.provider,
+     fileId: input.fileId,
+     ...(input.userAgent ? { userAgent: input.userAgent } : {}),
+   });

@@ -1,7 +1,15 @@
 // Server runtime only; do not import from browser components.
 import {randomUUID} from "node:crypto";
 import { QuarkTvClient,QuarkTvLogin,QUARK_TV_EXTSCREEN_ENDPOINT,parseQuarkTvCredential,withQuarkTvReads,type QuarkTvCredential } from "@media-track/workflow/quark-tv";
-import type { ConnectedStorage,StorageExecutor,WorkflowRepository } from "@media-track/workflow";
+import type { ConnectedStorage,StorageExecutor,WorkflowRepository,DriveDownloadLinkCache,VirtualEmbyCatalogCache,DriveDirectoryTreeCache } from "@media-track/workflow";
+
+// Invalidate the existing process-wide Emby caches without importing its runtime cycle.
+function invalidatePlayback(storage:ConnectedStorage){
+  const caches=globalThis as typeof globalThis & {__mediaryDownloadLinkCache?:DriveDownloadLinkCache;__mediaryCatalogCache?:VirtualEmbyCatalogCache;__mediaryDirectoryTreeCache?:DriveDirectoryTreeCache};
+  caches.__mediaryDownloadLinkCache?.invalidateStorage(storage.id);
+  caches.__mediaryCatalogCache?.invalidate(storage.accountId);
+  caches.__mediaryDirectoryTreeCache?.clear();
+}
 
 const prefix="quark.tv.v1.";
 const key=(storageId:string)=>prefix+storageId;
@@ -98,6 +106,7 @@ async function saveAuthorized(repo:WorkflowRepository,drive:ConnectedStorage,pre
   if(previous!==value){if(!await repo.compareAndSetAccountSetting(drive.accountId,key(drive.id),previous,value))throw Error("QUARK_TV_CREDENTIAL_CHANGED");}
   else if(await repo.getAccountSetting(drive.accountId,key(drive.id))!==previous)throw Error("QUARK_TV_CREDENTIAL_CHANGED");
   clients.delete(identity(drive));
+  invalidatePlayback(drive);
 }
 export async function quarkTvStatus(repo:WorkflowRepository,accountId:string,storageId:string){
   const drive=await owned(repo,accountId,storageId);
@@ -108,7 +117,7 @@ export async function configureQuarkTv(repo:WorkflowRepository,accountId:string,
   const drive=await owned(repo,accountId,storageId);
   if(raw===null){
     pending.delete(sessionKey(accountId,storageId));
-    await repo.setAccountSetting(accountId,key(storageId),"disabled");clients.delete(identity(drive));return;
+    await repo.setAccountSetting(accountId,key(storageId),"disabled");clients.delete(identity(drive));invalidatePlayback(drive);return;
   }
   requireProvisioned(drive);
   const previous=await repo.getAccountSetting(accountId,key(storageId));
