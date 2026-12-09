@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from "vitest";
-import {QuarkTvClient,withQuarkTvReads,parseQuarkTvCredential} from "../src/quark-tv-client.js";
+import {QuarkTvClient,QuarkTvLogin,QUARK_TV_EXTSCREEN_ENDPOINT,withQuarkTvReads,parseQuarkTvCredential} from "../src/quark-tv-client.js";
 import type {StorageExecutor} from "../src/ports.js";
 const credential={deviceId:"synthetic-device-id",accessToken:"test-access",refreshToken:"test-refresh"};
 const result=(data:unknown)=>Response.json({status:0,errno:0,data});
@@ -60,5 +60,84 @@ describe("Quark TV read driver",()=>{
  });
  it("imports quarkDav-compatible authorized fields",()=>{
   expect(parseQuarkTvCredential({deviceID:"synthetic-device-id",accessToken:"test-access",refreshToken:"test-refresh"})).toEqual(credential);
+ });
+});
+
+describe("explicit TV OAuth login",()=>{
+ const qr=Buffer.from([137,80,78,71,13,10,26,10,1,2,3]).toString("base64");
+ it("creates a device, polls only Quark, then exchanges the confirmed code at the chosen relay",async()=>{
+   let device="",polls=0;
+   const fetcher=vi.fn(async(input:string|URL|Request,init?:RequestInit)=>{
+     const url=new URL(String(input)),headers=new Headers(init?.headers);
+     expect(headers.has("cookie")).toBe(false);
+     expect(init?.redirect).toBe("error");
+     if(url.origin==="https://open-api-drive.quark.cn"){
+       expect(url.searchParams.get("access_token")).toBe("");
+       if(url.pathname==="/oauth/authorize"){
+         device=url.searchParams.get("device_id")!;
+         expect(device).toMatch(/^[0-9a-f]{32}$/);
+         return Response.json({status:0,qr_data:qr,query_token:"test-query"});
+       }
+       expect(url.pathname).toBe("/oauth/code");
+       expect(url.searchParams.get("device_id")).toBe(device);
+       expect(url.searchParams.get("query_token")).toBe("test-query");
+       if(++polls===1)return Response.json({status:0});
+       return Response.json({status:0,code:"authorized-code"});
+     }
+     expect(url.href).toBe(QUARK_TV_EXTSCREEN_ENDPOINT);
+     const body=JSON.parse(String(init?.body));
+     expect(body).toMatchObject({device_id:device,code:"authorized-code",platform:"tv"});
+     expect(body).not.toHaveProperty("cookie");
+     expect(body).not.toHaveProperty("query_token");
+     return Response.json({code:200,data:{access_token:"new-access",refresh_token:"new-refresh"}});
+   });
+   const login=new QuarkTvLogin({tokenEndpoint:QUARK_TV_EXTSCREEN_ENDPOINT,allowLegacyHttp:true,fetch:fetcher});
+   expect(await login.start()).toBe("data:image/png;base64,"+qr);
+   expect(await login.poll()).toBeNull();
+   expect(fetcher).toHaveBeenCalledTimes(2);
+   expect(await login.poll()).toEqual({deviceId:device,accessToken:"new-access",refreshToken:"new-refresh"});
+   expect(fetcher).toHaveBeenCalledTimes(4);
+   await expect(login.poll()).rejects.toThrow("LOGIN_EXPIRED");
+   expect(fetcher).toHaveBeenCalledTimes(4);
+ });
+ it("requires an explicit legacy HTTP opt-in and never allows another HTTP destination",()=>{
+   expect(()=>new QuarkTvLogin({tokenEndpoint:QUARK_TV_EXTSCREEN_ENDPOINT})).toThrow("HTTPS");
+   expect(()=>new QuarkTvLogin({tokenEndpoint:"http://other.example/token",allowLegacyHttp:true})).toThrow("HTTPS");
+   expect(()=>new QuarkTvClient({credential,tokenEndpoint:"http://other.example/token",allowLegacyHttp:true})).toThrow("HTTPS");
+   expect(()=>new QuarkTvClient({credential,tokenEndpoint:QUARK_TV_EXTSCREEN_ENDPOINT,allowLegacyHttp:true})).not.toThrow();
+ });
+ it("rejects unsafe QR payloads before exposing them",async()=>{
+   const login=new QuarkTvLogin({tokenEndpoint:"https://relay.example.com/token",fetch:async()=>Response.json({status:0,qr_data:"data:image/svg+xml;base64,AAAA",query_token:"query"})});
+   await expect(login.start()).rejects.toThrow("INVALID_QR");
+ });
+ it("checks cancellation again immediately before sending an authorization code",async()=>{
+   const fetcher=vi.fn(async(input:string|URL|Request)=>{
+     const u=new URL(String(input));
+     if(u.pathname==="/oauth/authorize")return Response.json({status:0,qr_data:qr,query_token:"q"});
+     if(u.pathname==="/oauth/code")return Response.json({status:0,code:"c"});
+     throw Error("unexpected relay request");
+   });
+   const login=new QuarkTvLogin({tokenEndpoint:QUARK_TV_EXTSCREEN_ENDPOINT,allowLegacyHttp:true,fetch:fetcher});
+   await login.start();
+   await expect(login.poll(()=>{throw Error("CANCELLED");})).rejects.toThrow("CANCELLED");
+   expect(fetcher).toHaveBeenCalledTimes(2);
+ });
+ it("checks revoked consent before renewing a stale executor",async()=>{
+   const fetcher=vi.fn(async()=>Response.json({status:-1,errno:10001}));
+   const c=new QuarkTvClient({credential,tokenEndpoint:QUARK_TV_EXTSCREEN_ENDPOINT,allowLegacyHttp:true,fetch:fetcher,beforeRefresh:async()=>{throw Error("CONSENT_REVOKED");},onRefresh:async()=>{}});
+   await expect(c.list("0")).rejects.toThrow("CONSENT_REVOKED");
+   expect(fetcher).toHaveBeenCalledTimes(1);
+ });
+ it("does not replay a failed or uncertain code exchange",async()=>{
+   const fetcher=vi.fn(async(input:string|URL|Request)=>{
+     const u=new URL(String(input));
+     if(u.pathname==="/oauth/authorize")return Response.json({status:0,qr_data:qr,query_token:"q"});
+     if(u.pathname==="/oauth/code")return Response.json({status:0,code:"c"});
+     throw Error("connection lost");
+   });
+   const login=new QuarkTvLogin({tokenEndpoint:"https://relay.example.com/token",fetch:fetcher});
+   await login.start();await expect(login.poll()).rejects.toThrow("REQUEST_FAILED");
+   await expect(login.poll()).rejects.toThrow("LOGIN_EXPIRED");
+   expect(fetcher).toHaveBeenCalledTimes(3);
  });
 });
