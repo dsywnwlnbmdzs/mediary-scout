@@ -38,6 +38,7 @@ export function projectCustomMedia(input:{
   accountId:string;
   storageId?:string|null;
   nativeStates?:readonly TrackedSeasonState[];
+  target?:{tmdbId:number;type:MediaType;seasonNumber?:number};
 }):CustomMediaProjection {
   const out=emptyCustomMediaProjection();
   const drives=new Map(input.storages.filter(d=>d.accountId===input.accountId&&d.status==="active"&&
@@ -61,6 +62,8 @@ export function projectCustomMedia(input:{
       if(match?.status!=="matched")continue;
       const file:CustomMediaFile={...original,seasonNumber:match.seasonNumber??original.seasonNumber,episodeNumber:match.episodeNumber??original.episodeNumber};
       const details=match.details;
+      if(input.target&&(details.title.tmdbId!==input.target.tmdbId||details.title.type!==input.target.type||
+        (input.target.seasonNumber!==undefined&&(file.seasonNumber??1)!==input.target.seasonNumber)))continue;
       const title=nativeTitles.get(customMediaTitleKey(details.title.type,details.title.tmdbId))??details.title;
       if(!Number.isSafeInteger(title.tmdbId)||title.tmdbId<1||!file.fileId||!file.directoryId)continue;
       if((root.mediaType==="movie")!==(title.type==="movie"))continue;
@@ -97,7 +100,7 @@ export function projectCustomMedia(input:{
 
 interface MissingInput {trackedSeasonId:string;episodeCode:string;storageId:string;fileId:string;verifiedAt:string}
 export interface CustomEmbyCatalogSource {
-  load(scope:{accountId:string;connectedStorageId:string|null},nativeStates:readonly TrackedSeasonState[]):Promise<CustomMediaProjection>;
+  load(scope:{accountId:string;connectedStorageId:string|null},nativeStates:readonly TrackedSeasonState[],target?:{tmdbId:number;type:MediaType;seasonNumber?:number}):Promise<CustomMediaProjection>;
   markMissing(file:CustomProjectedFile):Promise<void>;
   artwork?():Promise<TrackedSeasonState|null>;
   local?:LocalMediaSource;
@@ -111,13 +114,13 @@ export interface CustomEmbyCatalogSource {
  */
 export function withCustomMediaCatalog(native:WorkflowRepository,source:CustomEmbyCatalogSource):WorkflowRepository {
   const projected=new Map<string,CustomProjectedFile>();
-  const readStates=async(scope?:ScopeArg):Promise<TrackedSeasonState[]>=>{
-    const states=await native.listTrackedSeasonStates(scope);
+  const readStates=async(scope?:ScopeArg,target?:{tmdbId:number;type:MediaType;seasonNumber?:number}):Promise<TrackedSeasonState[]>=>{
+    const states=await (target?native.listTrackedSeasonStates(scope,target):native.listTrackedSeasonStates(scope));
     if(scope===undefined)return states;
     const resolved=normalizeScope(scope);
     if(!resolved.accountId||resolved.accountId==="acct_unauthenticated")return states;
     try {
-      const extra=await source.load(resolved,states);
+      const extra=await (target?source.load(resolved,states,target):source.load(resolved,states));
       for(const f of extra.files)projected.set(f.state.season.id,f);
       return [...states,...extra.states];
     } catch {

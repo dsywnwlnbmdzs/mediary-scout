@@ -5,12 +5,14 @@ import {externalService,externalServiceFetch} from "@media-track/workflow";
 import {postgresConnectionString} from "../workflow-runtime";
 
 const MAX_CACHE=512*1024*1024,MAX_FILE=8*1024*1024;
+const MAX_MEMORY_BYTES=32*1024*1024,MAX_MEMORY_ENTRIES=512,MEMORY_TTL=15*60*1000;
+const DOWNLOAD_SLOTS=6,MAX_WAITERS=64;
 const sizes=["w92","w154","w185","w342","w500","w780","w1280"] as const;
 type Artwork={body:Buffer;mime:string;etag:string};
-type State={pool:pg.Pool;ready?:Promise<void>;inflight:Map<string,Promise<Artwork|null>>;downloads:number;waiters:Array<()=>void>};
+type State={pool:pg.Pool;ready?:Promise<void>;inflight:Map<string,Promise<Artwork|null>>;downloads:number;waiters:Array<()=>void>;memory:Map<string,{image:Artwork;expiresAt:number}>;memoryBytes:number};
 const g=globalThis as typeof globalThis&{__mediaryArtworkCache?:State};
 function state():State{
-  return g.__mediaryArtworkCache??=( {pool:new pg.Pool({connectionString:postgresConnectionString(),max:3,connectionTimeoutMillis:5000}),inflight:new Map(),downloads:0,waiters:[]});
+  return g.__mediaryArtworkCache??=( {pool:new pg.Pool({connectionString:postgresConnectionString(),max:3,connectionTimeoutMillis:5000}),inflight:new Map(),downloads:0,waiters:[],memory:new Map(),memoryBytes:0});
 }
 async function ready(s:State){
   s.ready??=s.pool.query("CREATE TABLE IF NOT EXISTS custom_media_artwork_cache (cache_key text PRIMARY KEY,body bytea NOT NULL,mime text NOT NULL,etag text NOT NULL,bytes integer NOT NULL,last_used timestamptz NOT NULL DEFAULT now())").then(()=>undefined).catch(e=>{delete s.ready;throw e;});
@@ -39,9 +41,27 @@ async function cached(s:State,key:string):Promise<Artwork|null>{
     await s.pool.query("UPDATE custom_media_artwork_cache SET last_used=now() WHERE cache_key=$1",[key]);
   return row;
 }
+function memoryHit(s:State,key:string):Artwork|null{
+  const entry=s.memory.get(key);
+  if(!entry)return null;
+  s.memory.delete(key);
+  if(entry.expiresAt<=Date.now()){s.memoryBytes-=entry.image.body.length;return null;}
+  s.memory.set(key,entry);
+  return entry.image;
+}
+function remember(s:State,key:string,image:Artwork){
+  const existing=s.memory.get(key);
+  if(existing){s.memoryBytes-=existing.image.body.length;s.memory.delete(key);}
+  s.memory.set(key,{image,expiresAt:Date.now()+MEMORY_TTL});s.memoryBytes+=image.body.length;
+  while(s.memoryBytes>MAX_MEMORY_BYTES||s.memory.size>MAX_MEMORY_ENTRIES){
+    const oldest=s.memory.keys().next().value;
+    if(oldest===undefined)break;
+    s.memoryBytes-=s.memory.get(oldest)!.image.body.length;s.memory.delete(oldest);
+  }
+}
 async function acquireSlot(s:State):Promise<boolean>{
-  if(s.downloads<3){s.downloads++;return true;}
-  if(s.waiters.length>=64)return false;
+  if(s.downloads<DOWNLOAD_SLOTS){s.downloads++;return true;}
+  if(s.waiters.length>=MAX_WAITERS)return false;
   return new Promise(resolve=>{
     const resume=()=>{clearTimeout(timer);resolve(true);};
     const timer=setTimeout(()=>{const i=s.waiters.indexOf(resume);if(i>=0)s.waiters.splice(i,1);resolve(false);},20000);
@@ -83,20 +103,26 @@ export async function readArtwork(size:string,name:string):Promise<Artwork|null>
   if(!validArtworkPath(size,name)||!process.env.MEDIA_TRACK_POSTGRES_URL)return null;
   try{
     const s=state(),key=size+"/"+name;
-    await ready(s);
-    const hit=await cached(s,key);
+    const hit=memoryHit(s,key);
     if(hit)return hit;
     const old=s.inflight.get(key);
     if(old)return old;
-    if(s.inflight.size>=67)return null;
-    const task=download(s,size,name,key).catch(()=>null).finally(()=>s.inflight.delete(key));
+    if(s.inflight.size>=DOWNLOAD_SLOTS+MAX_WAITERS)return null;
+    const task=(async()=>{
+      await ready(s);
+      const image=await cached(s,key)??await download(s,size,name,key);
+      if(image)remember(s,key,image);
+      return image;
+    })().catch(()=>null).finally(()=>s.inflight.delete(key));
     s.inflight.set(key,task);
     return task;
   }catch{return null;}
 }
 export async function artworkResponse(request:Request,size:string,name:string,extraHeaders?:HeadersInit):Promise<Response>{
+  const started=performance.now();
   const image=await readArtwork(size,name);
   const headers=new Headers(extraHeaders);
+  headers.set("Server-Timing",`artwork;dur=${(performance.now()-started).toFixed(1)}`);
   if(!image){headers.set("Cache-Control","no-store");return new Response(null,{status:404,headers});}
   headers.set("Content-Type",image.mime);headers.set("ETag",image.etag);headers.set("Cache-Control","private, max-age=86400");
   headers.set("X-Content-Type-Options","nosniff");

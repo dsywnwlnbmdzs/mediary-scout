@@ -1,0 +1,133 @@
+diff --git a/packages/workflow/src/postgres.ts b/packages/workflow/src/postgres.ts
+--- a/packages/workflow/src/postgres.ts
++++ b/packages/workflow/src/postgres.ts
+@@ -1144,33 +1144,41 @@
+     };
+   }
+ 
+-  async listTrackedSeasonStates(
+-    scopeArg: ScopeArg = undefined,
+-  ): Promise<TrackedSeasonState[]> {
+-    const scope = normalizeScope(scopeArg);
+-    await this.ensureSchema();
+-    const result = await this.pool.query(
+-      "SELECT payload, connected_storage_id FROM tracked_seasons " +
+-        "WHERE account_id = $1 AND ($2::text IS NULL OR connected_storage_id = $2)",
+-      [scope.accountId, scope.connectedStorageId],
+-    );
+-    const states: TrackedSeasonState[] = [];
+-    for (const row of result.rows) {
+-      const season = row.payload as TrackedSeason;
+-      // Hides rows the previous janitor wrote.
+-      if (isStagingJanitorId(season.id)) {
+-        continue;
+-      }
+-      states.push({
+-        accountId: scope.accountId,
+-        connectedStorageId: storageFromColumn(row.connected_storage_id),
+-        title: await this.requireTitle(this.pool, season),
+-        season,
+-        episodes: await this.selectEpisodeStates(this.pool, season.id, (row.connected_storage_id as string | null) ?? UNSCOPED_STORAGE),
+-      });
+-    }
+-    return states.sort(compareTrackedSeasonStates);
+-  }
++  async listTrackedSeasonStates(
++    scopeArg: ScopeArg = undefined,
++    target?: {tmdbId:number;type:MediaTitle["type"];seasonNumber?:number},
++  ): Promise<TrackedSeasonState[]> {
++    const scope = normalizeScope(scopeArg);
++    await this.ensureSchema();
++    // One database round trip rather than 1 + 2*N sequential queries.
++    // Join episodes on both parts of the season/drive key to preserve isolation.
++    const result = await this.pool.query(
++      "SELECT ts.payload, ts.connected_storage_id, m.payload AS title, " +
++        "COALESCE((SELECT jsonb_agg(e.payload) FROM episode_states e " +
++        "WHERE e.tracked_season_id=ts.id AND e.connected_storage_id=ts.connected_storage_id),'[]'::jsonb) AS episodes " +
++        "FROM tracked_seasons ts LEFT JOIN media_titles m ON m.id=ts.media_title_id " +
++        "WHERE ts.account_id=$1 AND ($2::text IS NULL OR ts.connected_storage_id=$2) " +
++        "AND ($3::text IS NULL OR m.payload->>'tmdbId'=$3) " +
++        "AND ($4::text IS NULL OR m.payload->>'type'=$4) " +
++        "AND ($5::text IS NULL OR ts.payload->>'seasonNumber'=$5)",
++      [scope.accountId, scope.connectedStorageId, target ? String(target.tmdbId) : null,
++        target?.type ?? null, target?.seasonNumber === undefined ? null : String(target.seasonNumber)],
++    );
++    const states: TrackedSeasonState[] = [];
++    for (const row of result.rows) {
++      const season = row.payload as TrackedSeason;
++      if (isStagingJanitorId(season.id)) continue;
++      if (!row.title) throw new Error(`Missing media title ${season.mediaTitleId} for tracked season ${season.id}`);
++      states.push({
++        accountId: scope.accountId,
++        connectedStorageId: storageFromColumn(row.connected_storage_id),
++        title: row.title as MediaTitle,
++        season,
++        episodes: (row.episodes as EpisodeState[]).sort((a,b)=>episodeNumberFromCode(a.episodeCode)-episodeNumberFromCode(b.episodeCode)),
++      });
++    }
++    return states.sort(compareTrackedSeasonStates);
++  }
+ 
+   async listAllTrackedSeasonStates(): Promise<TrackedSeasonState[]> {
+     await this.ensureSchema();
+diff --git a/packages/workflow/src/repository.ts b/packages/workflow/src/repository.ts
+--- a/packages/workflow/src/repository.ts
++++ b/packages/workflow/src/repository.ts
+@@ -373,7 +373,7 @@
+     scope?: ScopeArg,
+   ): Promise<{ status: "retried" | "not_retriable" }>;
+   getTrackedSeasonState(trackedSeasonId: string, scope?: ScopeArg): Promise<TrackedSeasonState | null>;
+-  listTrackedSeasonStates(scope?: ScopeArg): Promise<TrackedSeasonState[]>;
++  listTrackedSeasonStates(scope?: ScopeArg, target?: {tmdbId:number;type:MediaTitle["type"];seasonNumber?:number}): Promise<TrackedSeasonState[]>;
+   /** EVERY account's tracked seasons (cross-account), each carrying its own
+    *  accountId — drives the daily sweep, which patrols all users' shows and runs
+    *  each under its owner's credentials. */
+@@ -1943,20 +1943,23 @@
+     });
+   }
+ 
+-  async listTrackedSeasonStates(
+-    scopeArg: ScopeArg = undefined,
+-  ): Promise<TrackedSeasonState[]> {
++  async listTrackedSeasonStates(
++    scopeArg: ScopeArg = undefined,
++    target?: {tmdbId:number;type:MediaTitle["type"];seasonNumber?:number},
++  ): Promise<TrackedSeasonState[]> {
+     const scope = normalizeScope(scopeArg);
+     const latestBySeason = new Map<string, PersistWorkflowRunSnapshotInput>();
+     const snapshots = Array.from(this.workflowRuns.values())
+       .filter(
+         (snapshot) =>
+           isVisibleTrackedSnapshot(snapshot) &&
+-          scopeMatches(scope, snapshot.accountId, snapshot.connectedStorageId),
+-      )
+-      .sort((a, b) => b.workflowRun.startedAt.localeCompare(a.workflowRun.startedAt));
+-    for (const snapshot of snapshots) {
+-      // Key by (season, drive): season.id is drive-independent, so the same season on
++          scopeMatches(scope, snapshot.accountId, snapshot.connectedStorageId) &&
++          (!target || (snapshot.title.tmdbId === target.tmdbId && snapshot.title.type === target.type &&
++            (target.seasonNumber === undefined || snapshot.season.seasonNumber === target.seasonNumber))),
++      )
++      .sort((a, b) => b.workflowRun.startedAt.localeCompare(a.workflowRun.startedAt));
++    for (const snapshot of snapshots) {
++      // Key by (season, drive): season.id is drive-independent, so the same season on
+       // two drives is two distinct tracked entities — collapsing by season id alone
+       // would drop a drive (mirrors the tracked_seasons (id, connected_storage_id) PK).
+       const key = seasonScopeKey(snapshot.season.id, snapshot.connectedStorageId);
+diff --git a/packages/workflow/src/virtual-emby.ts b/packages/workflow/src/virtual-emby.ts
+--- a/packages/workflow/src/virtual-emby.ts
++++ b/packages/workflow/src/virtual-emby.ts
+@@ -1058,8 +1058,11 @@
+     return [];
+   }
+   const targetType: MediaType = ref.kind === "movie" ? "movie" : ref.mediaType;
+-  const [allStates, storages, driveOrderRaw] = await Promise.all([
+-    repo.listTrackedSeasonStates({ accountId, connectedStorageId: null }),
++  const [allStates, storages, driveOrderRaw] = await Promise.all([
++    repo.listTrackedSeasonStates({ accountId, connectedStorageId: null }, {
++      tmdbId: ref.tmdbId, type: targetType,
++      ...(ref.kind === "episode" ? { seasonNumber: ref.seasonNumber } : {}),
++    }),
+     repo.listConnectedStorages(accountId).then(storages => resolvePlaybackStorages(repo, storages)),
+     repo.getAccountSetting(accountId, DRIVE_ORDER_SETTING_KEY),
+   ]);

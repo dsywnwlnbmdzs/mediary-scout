@@ -44,6 +44,9 @@ async function ready():Promise<State> {
   await s.ready;
   return s;
 }
+function invalidateEmbyCatalog(accountId:string){
+  (globalThis as typeof globalThis&{__mediaryCatalogCache?:{invalidate(id:string):void}}).__mediaryCatalogCache?.invalidate(accountId);
+}
 const supported=(provider:string)=>provider==="pan115" || provider==="quark";
 function readonlyReader(executor:ReturnType<typeof createScanExecutorForStorage>):CustomMediaReader {
   const list=executor.listCustomMediaDirectory?.bind(executor);
@@ -159,6 +162,7 @@ export async function startCustomMediaScan(accountId:string,storageId:string,mod
           if(!await s.store.refreshPending(resolved,client))throw Error("CUSTOM_MEDIA_INDEX_CHANGED");
           attempted+=pending.files.length;matched+=resolved.resolutions?.filter(r=>r.status==="matched").length??0;
         }
+        invalidateEmbyCatalog(accountId);
         await update("completed","重新识别完成 · 新匹配 "+matched+" 个，仍待识别 "+(attempted-matched)+" 个",attempted,attempted);
         return;
       }
@@ -187,6 +191,7 @@ export async function startCustomMediaScan(accountId:string,storageId:string,mod
           const saved=await s.store.save(resolved,client);
           if(saved)await s.store.pruneSupersededRoot(root,client);
           await client.query("COMMIT");
+          if(saved)invalidateEmbyCatalog(accountId);
         }catch(error){await client.query("ROLLBACK").catch(()=>undefined);throw error;}
         await checkpoint.clear();
         if(resolved.emptyObservedAt)awaitingEmpty++;
@@ -203,12 +208,12 @@ export async function startCustomMediaScan(accountId:string,storageId:string,mod
 }
 
 /** DB-only reads on normal web / playback requests; never scan cloud storage here. */
-export async function getCustomMediaProjection(scope:{accountId:string;connectedStorageId:string|null},nativeStates:readonly TrackedSeasonState[]):Promise<CustomMediaProjection> {
+export async function getCustomMediaProjection(scope:{accountId:string;connectedStorageId:string|null},nativeStates:readonly TrackedSeasonState[],target?:{tmdbId:number;type:MediaType;seasonNumber?:number}):Promise<CustomMediaProjection> {
   if(isDemoMode()||!process.env.MEDIA_TRACK_POSTGRES_URL||!scope.accountId||scope.accountId==="acct_unauthenticated")return emptyCustomMediaProjection();
   try {
     const s=await ready();
     const [snapshots,storages]=await Promise.all([s.store.list(scope.accountId),getWorkflowRepository().listConnectedStorages(scope.accountId)]);
-    return projectCustomMedia({snapshots,storages,accountId:scope.accountId,storageId:scope.connectedStorageId,nativeStates});
+    return projectCustomMedia({snapshots,storages,accountId:scope.accountId,storageId:scope.connectedStorageId,nativeStates,...(target?{target}:{})});
   } catch {
     return emptyCustomMediaProjection();
   }
@@ -220,9 +225,9 @@ export function getCustomMediaEmbyRepository(native:WorkflowRepository,imageItem
   if(isDemoMode()||!process.env.MEDIA_TRACK_POSTGRES_URL)return native;
   return withCustomMediaCatalog(native,{
     load:getCustomMediaProjection,
-    local:{load:accountId=>getOtherMedia(accountId),markMissing:async row=>{await (await ready()).store.markFileMissing(row.root,row.file.fileId);},
+    local:{load:accountId=>getOtherMedia(accountId),markMissing:async row=>{await (await ready()).store.markFileMissing(row.root,row.file.fileId);invalidateEmbyCatalog(row.root.accountId);},
       saveProgress:async(accountId,id,progress)=>{await (await ready()).pool.query("INSERT INTO custom_media_local_progress(account_id,item_id,progress) VALUES($1,$2,$3::jsonb) ON CONFLICT(account_id,item_id) DO UPDATE SET progress=EXCLUDED.progress",[accountId,id,JSON.stringify(progress)]);}},
-    markMissing:async row=>{await (await ready()).store.markFileMissing(row.root,row.file.fileId);},
+    markMissing:async row=>{await (await ready()).store.markFileMissing(row.root,row.file.fileId);invalidateEmbyCatalog(row.root.accountId);},
     ...(imageItemId?{artwork:async()=>{
       const ref=parseEmbyItemId(imageItemId);
       if(!ref||ref.kind==="library")return null;

@@ -1,0 +1,374 @@
+diff --git a/packages/workflow/src/virtual-emby.ts b/packages/workflow/src/virtual-emby.ts
+--- a/packages/workflow/src/virtual-emby.ts
++++ b/packages/workflow/src/virtual-emby.ts
+@@ -365,10 +365,11 @@
+   /** When false (remote tunnel access such as Mediary Connect), proxy-only drives
+    *  (Quark / UC) are excluded from the catalog and refused on stream routes so
+    *  large video bytes never traverse the tunnel. Defaults to true (LAN). */
+-  allowProxyStreams?: boolean;
+-}
+-
+-export type VirtualEmbyResult =
++  allowProxyStreams?: boolean;
++  catalogCache?: VirtualEmbyCatalogCache;
++}
++
++export type VirtualEmbyResult =
+   | { kind: "json"; status: number; body: unknown; headers?: Record<string, string> }
+   | { kind: "text"; status: number; body: string; headers?: Record<string, string> }
+   | { kind: "empty"; status: number; headers?: Record<string, string> }
+@@ -471,7 +472,99 @@
+   localFolders:Map<string,LocalMediaFolder>;
+ }
+ 
+-// ── Auth Helpers ─────────────────────────────────────────────────────────────
++const DEFAULT_CATALOG_CACHE_TTL_MS = 20_000;
++const MAX_CATALOG_CACHE_ENTRIES = 8;
++
++/** Short-TTL single-flight in-memory cache for Virtual Emby account catalogs.
++ *  Coalesces bursts of concurrent player sync calls (Views, Items, Latest, Resume,
++ *  NextUp, Filters) into a single DB pass, with strictly account-isolated invalidation. */
++export class VirtualEmbyCatalogCache {
++  private readonly ttlMs: number;
++  private readonly entries = new Map<string, { catalog: AccountCatalog; expiresAtMs: number; version: number }>();
++  private readonly inFlight = new Map<string, { promise: Promise<AccountCatalog>; version: number }>();
++  private readonly accountVersion = new Map<string, number>();
++  private globalVersion = 0;
++
++  constructor(options?: { ttlMs?: number }) {
++    this.ttlMs = Math.max(500, options?.ttlMs ?? DEFAULT_CATALOG_CACHE_TTL_MS);
++  }
++
++  private keyFor(accountId: string, allowProxyStreams: boolean): string {
++    return `${accountId}::${allowProxyStreams ? "lan" : "remote"}`;
++  }
++
++  private currentVersion(accountId: string): number {
++    return this.globalVersion + (this.accountVersion.get(accountId) ?? 0);
++  }
++
++  invalidate(accountId?: string): void {
++    if (!accountId) {
++      this.globalVersion += 1;
++      this.entries.clear();
++      this.inFlight.clear();
++      return;
++    }
++    this.accountVersion.set(accountId, (this.accountVersion.get(accountId) ?? 0) + 1);
++    for (const key of this.entries.keys()) {
++      if (key.startsWith(`${accountId}::`)) this.entries.delete(key);
++    }
++    for (const key of this.inFlight.keys()) {
++      if (key.startsWith(`${accountId}::`)) this.inFlight.delete(key);
++    }
++  }
++
++  async getOrLoad(
++    accountId: string,
++    allowProxyStreams: boolean,
++    loader: () => Promise<AccountCatalog>,
++    nowMs: number = Date.now(),
++  ): Promise<AccountCatalog> {
++    const key = this.keyFor(accountId, allowProxyStreams);
++    const maxAttempts = 3;
++    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
++      const cached = this.entries.get(key);
++      if (cached && nowMs < cached.expiresAtMs && cached.version === this.currentVersion(accountId)) {
++        return cached.catalog;
++      }
++      const running = this.inFlight.get(key);
++      if (running) {
++        const catalog = await running.promise;
++        if (this.currentVersion(accountId) === running.version) {
++          return catalog;
++        }
++        continue;
++      }
++      const ver = this.currentVersion(accountId);
++      const promise = loader()
++        .then((catalog) => {
++          // Only commit to cache if no write invalidated this account while loading.
++          if (this.currentVersion(accountId) === ver) {
++            if (this.entries.size >= MAX_CATALOG_CACHE_ENTRIES && !this.entries.has(key)) {
++              const oldest = this.entries.keys().next().value;
++              if (oldest !== undefined) this.entries.delete(oldest);
++            }
++            this.entries.set(key, { catalog, expiresAtMs: nowMs + this.ttlMs, version: ver });
++          }
++          return catalog;
++        })
++        .finally(() => {
++          const cur = this.inFlight.get(key);
++          if (cur && cur.promise === promise) {
++            this.inFlight.delete(key);
++          }
++        });
++      this.inFlight.set(key, { promise, version: ver });
++      const catalog = await promise;
++      if (this.currentVersion(accountId) === ver) {
++        return catalog;
++      }
++    }
++    // Under continuous concurrent writes, bypass the cache with one final fresh read.
++    return loader();
++  }
++}
++
++// ── Auth Helpers ─────────────────────────────────────────────────────────────
+ 
+ export function extractEmbyToken(headers: Headers, query: URLSearchParams): string | null {
+   const direct =
+@@ -1900,7 +1993,9 @@
+       return { kind: "empty", status: 204 };
+     }
+     if (method === "POST" && lower[1] === "playing") {
+-      return handlePlaybackReport(lower[2] ?? "start", req.body, account.id, ctx.repository, nowIso);
++      const result = await handlePlaybackReport(lower[2] ?? "start", req.body, account.id, ctx.repository, nowIso);
++      ctx.catalogCache?.invalidate(account.id);
++      return result;
+     }
+   }
+ 
+@@ -1913,13 +2008,17 @@
+       ItemId: segments[3],
+       ...(req.query.get("positionTicks") ? { PositionTicks: Number(req.query.get("positionTicks")) } : {}),
+     };
+-    return handlePlaybackReport(phase, mergedBody, account.id, ctx.repository, nowIso);
++    const result = await handlePlaybackReport(phase, mergedBody, account.id, ctx.repository, nowIso);
++    ctx.catalogCache?.invalidate(account.id);
++    return result;
+   }
+ 
+   // Mark Played / Unplayed: POST/DELETE /Users/{uid}/PlayedItems/{itemId}
+   if (lower[0] === "users" && lower[2] === "playeditems" && segments[3]) {
+     if (method === "POST" || method === "DELETE") {
+-      return handleSetPlayed(segments[3], method === "POST", account.id, ctx.repository, nowIso);
++      const result = await handleSetPlayed(segments[3], method === "POST", account.id, ctx.repository, nowIso);
++      ctx.catalogCache?.invalidate(account.id);
++      return result;
+     }
+   }
+ 
+@@ -1930,7 +2029,10 @@
+   // ── 4. Catalog-backed endpoints ──────────────────────────────────────────
+ 
+   const [catalog, imageSecret] = await Promise.all([
+-    loadAccountCatalog(ctx.repository, account.id, { allowProxyStreams }),
++    ctx.catalogCache
++      ? ctx.catalogCache.getOrLoad(account.id, allowProxyStreams,
++          () => loadAccountCatalog(ctx.repository, account.id, { allowProxyStreams }), nowMs)
++      : loadAccountCatalog(ctx.repository, account.id, { allowProxyStreams }),
+     ensureVirtualEmbyImageSecret(ctx.repository),
+   ]);
+   const dtoCtx: DtoContext = { serverId, imageSecret, accountId: account.id, token, nowMs };
+@@ -2570,7 +2672,8 @@
+       };
+     } catch (error) {
+       lastError = error;
+-      if (isDriveFileNotFoundError(error)) {
++      if (isDriveFileNotFoundError(error)) {
++        ctx.catalogCache?.invalidate(copy.storage.accountId);
+         // Lazy invalidation: prune ONLY this missing fileId (or tombstone the row if it
+         // was the last fileId on this drive; never flips episode_states.obtained so patrol
+         // won't re-download user-deleted files), then automatically fail over to sibling copies!
+diff --git a/apps/web/lib/virtual-emby-proxy.ts b/apps/web/lib/virtual-emby-proxy.ts
+--- a/apps/web/lib/virtual-emby-proxy.ts
++++ b/apps/web/lib/virtual-emby-proxy.ts
+@@ -36,7 +36,7 @@
+   type PackageTreeFile,
+ } from "@media-track/workflow";
+ import { createPlaybackExecutorForStorage, getWorkflowRepository } from "./workflow-runtime";
+-import { isDirectRedirectStorage, resolvePlaybackStorage } from "@media-track/workflow";
++import { isDirectRedirectStorage, resolvePlaybackStorage, VirtualEmbyCatalogCache } from "@media-track/workflow";
+ 
+ const PROXY_CONNECT_TIMEOUT_MS = 25_000;
+ const SUBTITLE_FETCH_TIMEOUT_MS = 15_000;
+@@ -53,7 +53,8 @@
+ const MAX_CONCURRENT_BUFFERED_SUBTITLES = 4;
+ 
+ const globalForVirtualEmby = globalThis as typeof globalThis & {
+-  __mediaryDownloadLinkCache?: DriveDownloadLinkCache;
++  __mediaryDownloadLinkCache?: DriveDownloadLinkCache;
++  __mediaryCatalogCache?: VirtualEmbyCatalogCache;
+   __mediaryDirectoryTreeCache?: DriveDirectoryTreeCache;
+   __mediaryActiveTreeListsByStorage?: Map<string, number>;
+   __mediaryActiveBufferedSubtitles?: number;
+@@ -67,7 +68,11 @@
+   return globalForVirtualEmby.__mediaryDownloadLinkCache;
+ }
+ 
+-export function getDirectoryTreeCache(): DriveDirectoryTreeCache {
++export function getVirtualEmbyCatalogCache(): VirtualEmbyCatalogCache {
++  return globalForVirtualEmby.__mediaryCatalogCache ??= new VirtualEmbyCatalogCache();
++}
++
++export function getDirectoryTreeCache(): DriveDirectoryTreeCache {
+   if (!globalForVirtualEmby.__mediaryDirectoryTreeCache) {
+     globalForVirtualEmby.__mediaryDirectoryTreeCache = new DriveDirectoryTreeCache();
+   }
+diff --git a/apps/web/app/emby/[[...path]]/route.ts b/apps/web/app/emby/[[...path]]/route.ts
+--- a/apps/web/app/emby/[[...path]]/route.ts
++++ b/apps/web/app/emby/[[...path]]/route.ts
+@@ -20,8 +20,9 @@
+   isRemoteRequest,
+ } from "../../../lib/workflow-runtime";
+ import {
+-  getDownloadLinkCache,
+-  listCachedDriveDirectoryTree,
++  getDownloadLinkCache,
++  getVirtualEmbyCatalogCache,
++  listCachedDriveDirectoryTree,
+   resolveCachedDriveDownloadLink,
+   streamProxiedDownload,
+   streamProxiedSubtitle,
+@@ -145,7 +146,9 @@
+   request: NextRequest,
+   context: { params: Promise<{ path?: string[] }> },
+ ): Promise<Response> {
+-  const requestOrigin = resolveRequestOrigin(request.headers);
++  const started = performance.now();
++  let linkMs = 0;
++  const requestOrigin = resolveRequestOrigin(request.headers);
+   const corsHeaders = buildCorsHeaders(request, requestOrigin);
+ 
+   if (request.method.toUpperCase() === "OPTIONS") {
+@@ -180,7 +183,8 @@
+     throw error;
+   }
+ 
+-  const cache = getDownloadLinkCache();
++  const cache = getDownloadLinkCache();
++  const catalogCache = getVirtualEmbyCatalogCache();
+   const excludeCopyKeys = new Set<string>();
+   const allowProxyStreams = !isRemoteRequest(request.headers);
+   const tmdbImageBaseUrl = "/api/artwork";
+@@ -198,8 +202,11 @@
+       },
+       {
+         repository,
+-        resolveDownloadLink: (input) =>
+-          resolveCachedDriveDownloadLink({ ...input, cache, signal: request.signal }),
++        resolveDownloadLink: async (input) => {
++          const begin = performance.now();
++          try { return await resolveCachedDriveDownloadLink({ ...input, cache, signal: request.signal }); }
++          finally { linkMs += performance.now() - begin; }
++        },
+         listDirectoryTree: (input) =>
+           listCachedDriveDirectoryTree({
+             storage: input.storage,
+@@ -208,17 +215,19 @@
+           }),
+         loginThrottle: embyLoginThrottle,
+         tmdbImageBaseUrl,
+-        allowProxyStreams,
+-      },
++        allowProxyStreams,
++        catalogCache,
++      },
+     );
+ 
+-    switch (result.kind) {
++    const serverTiming = `scout;dur=${(performance.now()-started).toFixed(1)}, link;dur=${linkMs.toFixed(1)}`;
++    switch (result.kind) {
+       case "json":
+         return NextResponse.json(result.body, {
+-          status: result.status,
+-          headers: mergeHeaders(corsHeaders, result.headers),
+-        });
+-      case "text":
++          status: result.status,
++          headers: mergeHeaders(corsHeaders, { ...result.headers, "Server-Timing": serverTiming }),
++        });
++      case "text":
+         return new Response(result.body, {
+           status: result.status,
+           headers: mergeHeaders(corsHeaders, { "Content-Type": "text/plain; charset=utf-8", ...(result.headers ?? {}) }),
+@@ -237,7 +246,7 @@
+         }
+         return new Response(null, {
+           status: result.status,
+-          headers: mergeHeaders(corsHeaders, { Location: result.location, ...(result.headers ?? {}) }),
++          headers: mergeHeaders(corsHeaders, { Location: result.location, ...(result.headers ?? {}), "Server-Timing": serverTiming }),
+         });
+       case "proxy": {
+         if (!allowProxyStreams) {
+@@ -290,7 +299,8 @@
+                 })
+                 .catch(() => undefined);
+             }
+-            excludeCopyKeys.add(`${result.storage.id}::${result.fileId}`);
++            catalogCache.invalidate(result.storage.accountId);
++            excludeCopyKeys.add(`${result.storage.id}::${result.fileId}`);
+             // Retry dispatch excluding this newly-tombstoned copy so sibling drives can serve it.
+             continue;
+           }
+diff --git a/packages/workflow/tests/virtual-emby.test.ts b/packages/workflow/tests/virtual-emby.test.ts
+--- a/packages/workflow/tests/virtual-emby.test.ts
++++ b/packages/workflow/tests/virtual-emby.test.ts
+@@ -3,7 +3,8 @@
+   DEFAULT_ACCOUNT_ID,
+   DriveFileNotFoundError,
+   EMBY_LIBRARY_IDS,
+-  InMemoryWorkflowRepository,
++  InMemoryWorkflowRepository,
++  VirtualEmbyCatalogCache,
+   buildEmbyItemId,
+   createEpisodeStates,
+   createVirtualEmbyPlaybackToken,
+@@ -243,13 +244,42 @@
+   return res.kind === "proxy" || res.kind === "subtitle-proxy" ? 200 : res.status;
+ }
+ 
+-describe("Virtual Emby Server", () => {
++describe("Virtual Emby Server", () => {
++  it("coalesces concurrent player pagination per account and LAN scope", async () => {
++    const repo = new InMemoryWorkflowRepository();
++    const { ownerToken, guestToken } = await seedCatalog(repo);
++    const reads = vi.spyOn(repo, "listTrackedSeasonStates");
++    const catalogCache = new VirtualEmbyCatalogCache();
++    const ctx = {repository:repo, resolveDownloadLink:vi.fn(), catalogCache};
++    const request = (token:string,startIndex:string) => makeReq("GET","/Users/u1/Items",{
++      token,query:{ParentId:"lib_movies",StartIndex:startIndex,Limit:"1"},
++    });
++    const results = await Promise.all([handleVirtualEmbyRequest(request(ownerToken,"0"),ctx),
++      handleVirtualEmbyRequest(request(ownerToken,"1"),ctx)]);
++    expect(results.map(statusOf)).toEqual([200,200]);
++    expect(reads).toHaveBeenCalledTimes(1);
++    expect(statusOf(await handleVirtualEmbyRequest(request(ownerToken,"0"),{...ctx,allowProxyStreams:false}))).toBe(200);
++    expect(reads).toHaveBeenCalledTimes(2);
++    const guest=await handleVirtualEmbyRequest(request(guestToken,"0"),ctx);
++    expect(guest.kind).toBe("json");
++    if(guest.kind==="json")expect((guest.body as {Items:unknown[]}).Items).toEqual([]);
++    expect(reads).toHaveBeenCalledTimes(3);
++    catalogCache.invalidate(DEFAULT_ACCOUNT_ID);
++    await handleVirtualEmbyRequest(request(ownerToken,"0"),ctx);
++    expect(reads).toHaveBeenCalledTimes(4);
++  });
++
+   it("uses the bound Quark TV authorization for remote catalog, source labels and stream eligibility", async () => {
+     const repo = new InMemoryWorkflowRepository();
+     const { ownerToken } = await seedCatalog(repo);
+     const resolveLink = vi.fn(async () => ({ url: "https://cdn.example/video.mkv", headers: {}, supportsRedirect: true }));
+     const ctx = { repository: repo, resolveDownloadLink: resolveLink, allowProxyStreams: false };
+-    const request = makeReq("GET", "/Videos/ep_tv_1399_1_2/stream", { token: ownerToken });
++    const request = {
++      ...makeReq("GET", "/Videos/ep_tv_1399_1_2/stream", { token: ownerToken }),
++      // The upstream fixture also carries a legacy 115 verifiedFileId for E02.
++      // Exclude only that sibling so the test actually exercises Quark eligibility.
++      excludeCopyKeys: new Set(["cs_115::f_S01E02"]),
++    };
+     expect(statusOf(await handleVirtualEmbyRequest(request, ctx))).toBe(403);
+     expect(resolveLink).not.toHaveBeenCalled();
+     const setting = "quark.tv.v1.cs_quark";
+@@ -259,8 +289,9 @@
+     await repo.setAccountSetting(DEFAULT_ACCOUNT_ID, setting, JSON.stringify({providerUid:"uqk",credential}));
+     const result = await handleVirtualEmbyRequest(request, ctx);
+     expect(result.kind).toBe("redirect");
+-    expect(statusOf(result)).toBe(302);
+-    const pb = await handleVirtualEmbyRequest(makeReq("POST", "/Items/mov_550/PlaybackInfo", { token: ownerToken }), ctx);
++    expect(statusOf(result)).toBe(302);
++    expect(resolveLink).toHaveBeenCalledWith(expect.objectContaining({storage:expect.objectContaining({id:"cs_quark"}),fileId:"f_S01E02_qk"}));
++    const pb = await handleVirtualEmbyRequest(makeReq("POST", "/Items/mov_550/PlaybackInfo", { token: ownerToken }), ctx);
+     expect(pb.kind).toBe("json");
+     if (pb.kind === "json") {
+       const sources = (pb.body as { MediaSources: Array<{Name:string}> }).MediaSources;
