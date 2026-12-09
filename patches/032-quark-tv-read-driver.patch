@@ -5,7 +5,7 @@ diff --git a/apps/web/lib/workflow-runtime.ts b/apps/web/lib/workflow-runtime.ts
 +import { useQuarkTvReads } from "./quark-tv-runtime";
  import { createHash, randomBytes } from "node:crypto";
  import type { LanguageModel } from "ai";
- import { isAgentMemoryEnabled } from "./agent-memory-server";
+ import {externalServicePolicyActive,externalService,FallbackResourceProvider,additionalResourceSources} from "@media-track/workflow";
 @@ -2746,7 +2747,7 @@
      (cid): cid is string => Boolean(cid),
    );
@@ -19,7 +19,7 @@ diff --git a/apps/web/lib/workflow-runtime.ts b/apps/web/lib/workflow-runtime.ts
        ? { onCredentialRefresh: makeTokenPersister(storage.accountId, storage.id, storage.provider) }
        : {}),
    });
-+  return useQuarkTvReads(executor,storage,getWorkflowRepository());
++  return useQuarkTvReads(executor,storage,getWorkflowRepository);
  }
  
  /** Build a gently-paced StorageExecutor for bulk read-only library indexing (e.g.
@@ -36,7 +36,7 @@ diff --git a/apps/web/lib/workflow-runtime.ts b/apps/web/lib/workflow-runtime.ts
        ? { onCredentialRefresh: makeTokenPersister(storage.accountId, storage.id, storage.provider) }
        : {}),
    });
-+  return useQuarkTvReads(executor,storage,getWorkflowRepository());
++  return useQuarkTvReads(executor,storage,getWorkflowRepository);
  }
  
  /**

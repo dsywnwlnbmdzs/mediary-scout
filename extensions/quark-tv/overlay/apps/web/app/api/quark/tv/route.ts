@@ -1,7 +1,6 @@
 import { NextResponse,type NextRequest } from "next/server";
 import { requireAuthenticatedAccountId,getWorkflowRepository } from "../../../../lib/workflow-runtime";
 import { configureQuarkTv,quarkTvStatus } from "../../../../lib/quark-tv-runtime";
-export const runtime="nodejs";
 export async function GET(request:NextRequest){
   try{
     const accountId=await requireAuthenticatedAccountId(),storageId=request.nextUrl.searchParams.get("storageId")??"";
@@ -15,7 +14,9 @@ export async function POST(request:NextRequest){
   if(!request.headers.get("content-type")?.startsWith("application/json"))return NextResponse.json({error:"无效请求"},{status:415});
   try{
     const accountId=await requireAuthenticatedAccountId();
-    const body=await request.json() as {storageId?:unknown;credential?:unknown};
+    const raw=await request.text();
+    if(Buffer.byteLength(raw)>24000)return NextResponse.json({error:"请求过大"},{status:413});
+    const body=JSON.parse(raw) as {storageId?:unknown;credential?:unknown};
     if(typeof body.storageId!=="string"||body.storageId.length>256||!("credential" in body))return NextResponse.json({error:"无效请求"},{status:400});
     await configureQuarkTv(getWorkflowRepository(),accountId,body.storageId,body.credential);
     return NextResponse.json({ok:true});
