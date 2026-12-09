@@ -41,8 +41,8 @@ async function fixture(){
   const progress=new Map<string,LocalMediaProgress>();
   const repository=withCustomMediaCatalog(native,{
     local:{load:async(accountId)=>projectLocalMedia({accountId,snapshots,storages:await native.listConnectedStorages(accountId),progress}),markMissing:missing,saveProgress:async(_accountId,id,value)=>{progress.set(id,value);}},
-    load:async(scope,nativeStates)=>projectCustomMedia({snapshots,storages:await native.listConnectedStorages(scope.accountId),
-      accountId:scope.accountId,storageId:scope.connectedStorageId,nativeStates}),
+    load:async(scope,nativeStates,target)=>projectCustomMedia({snapshots,storages:await native.listConnectedStorages(scope.accountId),
+      accountId:scope.accountId,storageId:scope.connectedStorageId,nativeStates,...(target?{target}:{})}),
     markMissing:missing,
   });
   await setVirtualEmbyEnabled(native,true);
@@ -52,6 +52,15 @@ async function fixture(){
   return {native,repository,missing,req,guest,snapshots};
 }
 describe("Custom media Virtual Emby read adapter",()=>{
+  it("filters the custom projection only after applying native title classification",async()=>{
+    const {native,snapshots}=await fixture();
+    const storages=await native.listConnectedStorages(account);
+    const nativeStates=await native.listTrackedSeasonStates(account);
+    const input={snapshots,storages,accountId:account,nativeStates};
+    expect(projectCustomMedia({...input,target:{tmdbId:42,type:"movie"}}).files).toHaveLength(3);
+    expect(projectCustomMedia({...input,target:{tmdbId:999,type:"movie"}}).files).toHaveLength(0);
+    expect(projectCustomMedia({...input,target:{tmdbId:42,type:"tv"}}).files).toHaveLength(0);
+  });
   it("merges native and independent copies, preserves individual versions, sizes and directory IDs",async()=>{
     const {native,repository,req}=await fixture();
     const dirs=vi.fn(async()=>[]);

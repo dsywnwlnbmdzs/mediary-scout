@@ -125,8 +125,8 @@ diff --git a/packages/workflow/src/virtual-emby.ts b/packages/workflow/src/virtu
 -    repo.listTrackedSeasonStates({ accountId, connectedStorageId: null }),
 +  const [allStates, storages, driveOrderRaw] = await Promise.all([
 +    repo.listTrackedSeasonStates({ accountId, connectedStorageId: null }, {
++      // Include the title's other tracked seasons for native TV/anime classification.
 +      tmdbId: ref.tmdbId, type: targetType,
-+      ...(ref.kind === "episode" ? { seasonNumber: ref.seasonNumber } : {}),
 +    }),
      repo.listConnectedStorages(accountId).then(storages => resolvePlaybackStorages(repo, storages)),
      repo.getAccountSetting(accountId, DRIVE_ORDER_SETTING_KEY),

@@ -62,9 +62,9 @@ export function projectCustomMedia(input:{
       if(match?.status!=="matched")continue;
       const file:CustomMediaFile={...original,seasonNumber:match.seasonNumber??original.seasonNumber,episodeNumber:match.episodeNumber??original.episodeNumber};
       const details=match.details;
-      if(input.target&&(details.title.tmdbId!==input.target.tmdbId||details.title.type!==input.target.type||
-        (input.target.seasonNumber!==undefined&&(file.seasonNumber??1)!==input.target.seasonNumber)))continue;
       const title=nativeTitles.get(customMediaTitleKey(details.title.type,details.title.tmdbId))??details.title;
+      if(input.target&&(title.tmdbId!==input.target.tmdbId||title.type!==input.target.type||
+        (input.target.seasonNumber!==undefined&&(title.type==="movie"?1:file.seasonNumber)!==input.target.seasonNumber)))continue;
       if(!Number.isSafeInteger(title.tmdbId)||title.tmdbId<1||!file.fileId||!file.directoryId)continue;
       if((root.mediaType==="movie")!==(title.type==="movie"))continue;
       const seasonNumber=title.type==="movie"?1:file.seasonNumber;
