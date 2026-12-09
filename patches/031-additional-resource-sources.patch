@@ -55,9 +55,10 @@ diff --git a/packages/workflow/src/acquisition-v2/orchestrator.ts b/packages/wor
 diff --git a/packages/workflow/src/index.ts b/packages/workflow/src/index.ts
 --- a/packages/workflow/src/index.ts
 +++ b/packages/workflow/src/index.ts
-@@ -22,4 +22,5 @@
+@@ -22,4 +22,6 @@
  export * from "./pansou-provider.js";
  export * from "./haisou-provider.js";
 +export * from "./additional-resource-providers.js";
++export * from "./re0-oauth.js";
  export * from "./prowlarr-provider.js";
  export * from "./composite-provider.js";

@@ -1,4 +1,8 @@
 import {connection} from "next/server";
+import {headers} from "next/headers";
+import {Suspense} from "react";
+import {resolveRequestOriginOrNull} from "../../lib/request-origin";
+import {Re0OAuthNotice} from "./re0-oauth-notice";
 import {EXTERNAL_SERVICE_DEFAULTS} from "@media-track/workflow";
 import {resolveCurrentIsOwner} from "../../lib/settings-attention-server";
 import {externalServiceAdminView,externalProxyAdminView} from "../../lib/external-services";
@@ -10,6 +14,8 @@ export async function ExternalServicesSection(){
   await connection();
   if(isDemoMode()||!(await resolveCurrentIsOwner()))return null;
   const [rows,proxy]=await Promise.all([externalServiceAdminView(),externalProxyAdminView()]);
+  const origin=resolveRequestOriginOrNull(await headers());
+  const suggestedCallback=origin?origin+"/api/re0/oauth/callback":"";
   return <section className="panel" style={{maxWidth:800}}>
     <h2>第三方服务与隐私</h2>
     <p className="panel-note">所有可选外部服务默认关闭，管理员逐项授权。保存地址与恢复作者默认值均不进行联网测试。改变地址会清除旧凭据，恢复默认会同时关闭该服务。已绑定网盘的扫描和播放不受这些开关限制。</p>
@@ -44,7 +50,20 @@ export async function ExternalServicesSection(){
           {row.secretSet?<label><input type="checkbox" name="clearSecret"/> 清除已保存凭据</label>:null}</>:null}
         {def.secondarySecretLabel?<><label>{def.secondarySecretLabel}<input name="secondarySecret" type="password" autoComplete="new-password" placeholder={row.secondarySecretSet?"已保存，留空保留":"手动配置"} style={{width:"100%"}}/></label>
           {row.secondarySecretSet?<label><input type="checkbox" name="clearSecondarySecret"/> 清除第二项凭据</label>:null}</>:null}
-        {row.id==="re0"?<p className="panel-note">使用本人已授权的 OpenAPI 应用和 OAuth Token。自动搜索仅取本人已解锁资源，不自动解锁积分资源；Token 过期请重新授权后更新。</p>:null}
+        {row.id==="re0"?<>
+          <Suspense fallback={null}><Re0OAuthNotice/></Suspense>
+          <label>OpenAPI Client ID<input name="re0ClientId" defaultValue={row.re0ClientId??""} autoComplete="off" style={{width:"100%"}}/></label>
+          <label>OAuth 回调地址<input name="re0RedirectUri" type="url" defaultValue={row.re0RedirectUri??""} placeholder={suggestedCallback||"https://your-host/api/re0/oauth/callback"} style={{width:"100%"}}/></label>
+          <p className="panel-note">使用影巢签发的应用 Client ID 和 Secret，在影巢登记完全一致的回调地址（HTTPS 或本机 loopback）。保存并授权会启用影巢，打开官方授权页；Token 自动保存在服务器并在到期前续期。无须手填 Token。</p>
+          <p className="panel-note">当前实例回调参考：{suggestedCallback||"请填写实际访问域名"}</p>
+          <p className="panel-note">授权：{row.secondarySecretSet?(row.re0ExpiresAt&&row.re0ExpiresAt<=Date.now()?(row.re0RefreshSet?"待自动续期":"已过期，请重新授权"):"已绑定（可检查授权）"):"未绑定"}{row.re0Profile?" · "+row.re0Profile.nickname+(row.re0Profile.points!==null?" · 积分 "+row.re0Profile.points:"")+" · 上次查询 "+new Date(row.re0Profile.checkedAt).toLocaleString("zh-CN"):""}</p>
+          <p className="panel-note">自动解锁积分上限：0（仅查询本人已解锁资源；不自动解锁其他资源，不自动签到）。</p>
+          <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+            <button className="primary-button" type="submit" name="operation" value="authorize">保存并登录影巢授权</button>
+            <button className="secondary-button" type="submit" name="operation" value="check" disabled={!row.enabled||!row.secondarySecretSet} formNoValidate>检查授权及积分</button>
+            <button className="secondary-button" type="submit" name="operation" value="unlink" disabled={!row.secondarySecretSet} formNoValidate>解除绑定并关闭</button>
+          </div>
+        </>:null}
         {row.id==="nullbr"?<p className="panel-note">按任务 TMDB ID 查询 115 分享和磁力，受账号配额限制。</p>:null}
         {row.id==="gying"?<p className="panel-note">填写已安装 gying 插件并完成本人登录的自建 PanSou 地址。此入口仅请求 gying；普通 PanSou 的服务端插件配置仍由其管理员控制。</p>:null}
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button className="primary-button" type="submit" name="operation" value="save">保存</button>

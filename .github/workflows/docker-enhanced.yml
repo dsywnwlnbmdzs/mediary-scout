@@ -219,6 +219,8 @@ jobs:
           curl -fsS --max-time 60 http://127.0.0.1:33000/settings -o /tmp/enhanced-settings.html
           grep -Fq '自有媒体库' /tmp/enhanced-settings.html
           grep -Fq '请先绑定115或夸克网盘' /tmp/enhanced-settings.html
+          grep -Fq '保存并登录影巢授权' /tmp/enhanced-settings.html
+          grep -Fq 'OpenAPI Client ID' /tmp/enhanced-settings.html
           [[ "$(docker exec smoke-db psql -U mediatrack -d mediatrack -tAc "SELECT to_regclass('public.custom_media_library_snapshots') IS NOT NULL AND to_regclass('public.custom_media_scan_jobs') IS NOT NULL AND to_regclass('public.custom_media_scan_config') IS NOT NULL")" == t ]]
           bash extension/scripts/smoke-custom-media.sh
       - uses: docker/login-action@v4.8.0

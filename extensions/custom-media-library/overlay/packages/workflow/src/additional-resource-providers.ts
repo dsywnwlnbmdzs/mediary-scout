@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ResourceCandidate, ResourceSnapshot, ResourceType } from "./domain.js";
 import type { ResourceProvider, ResourceSearchInput } from "./ports.js";
 import { externalService, externalServiceFetch, type ExternalServiceConfig, type ExternalServiceId } from "./external-services.js";
+import { resolveRe0ResourceConfig } from "./re0-oauth.js";
 import { normalizeResourceType, PanSouResourceProvider } from "./pansou-provider.js";
 import { mergeSourceHealth, type SourceHealth } from "./resource-source-health.js";
 
@@ -40,8 +41,8 @@ export class MetadataResourceProvider implements ResourceProvider {
     this.allowed = new Set(allowedTypes);
   }
   async search(input: ResourceSearchInput): Promise<ResourceSnapshot> {
-    const config = await externalService(this.id);
     const media = input.media;
+    const config = this.id==="re0"&&media&&Number.isSafeInteger(media.tmdbId)&&media.tmdbId>0?await resolveRe0ResourceConfig():await externalService(this.id);
     let result: Result;
     if (!config?.enabled || !config.endpoint || !config.secret || !config.secondarySecret) {
       result = { facts: [], health: [{ source: this.id, status: "unreachable" }] };
@@ -74,8 +75,18 @@ export class MetadataResourceProvider implements ResourceProvider {
     return { id: snapshotId, provider: this.id, keyword: input.keyword, candidates, createdAt: new Date().toISOString(), sourceHealth: mergeSourceHealth(result.health) };
   }
   private async re0(config: ExternalServiceConfig, media: Media): Promise<Result> {
-    const headers = { "X-API-Key": config.secret, Authorization: "Bearer " + config.secondarySecret, "Content-Type": "application/json" };
-    const body = record(await this.read("re0", endpoint(config, "/api/open/resources/" + media.kind + "/" + media.tmdbId), { method: "GET", headers }));
+    let headers = { "X-API-Key": config.secret, Authorization: "Bearer " + config.secondarySecret, "Content-Type": "application/json" };
+    const list=()=>this.read("re0", endpoint(config, "/api/open/resources/" + media.kind + "/" + media.tmdbId), { method: "GET", headers });
+    let raw:unknown;
+    try{raw=await list();}catch(e){
+      if(!(e instanceof Error)||e.message!=="RESOURCE_UPSTREAM_HTTP_401")throw e;
+      const refreshed=await resolveRe0ResourceConfig(true,config.secondarySecret);
+      if(!refreshed||refreshed.endpoint!==config.endpoint||refreshed.secret!==config.secret)throw e;
+      config=refreshed;
+      headers={...headers,Authorization:"Bearer "+config.secondarySecret};
+      raw=await list();
+    }
+    const body=record(raw);
     if (body["success"] !== true) throw Error("RE0_LIST_FAILED");
     const rows = array(body["data"]).map(record).filter(r => r["validate_status"] !== "invalid");
     const facts: Fact[] = [];
@@ -146,7 +157,7 @@ export async function additionalResourceSources(allowedTypes: ResourceType[]): P
   const sources: Array<{ name: string; provider: ResourceProvider }> = [];
   for (const id of ["re0", "nullbr"] as const) {
     const config = await externalService(id);
-    if (config?.enabled && config.secret && config.secondarySecret && (id !== "nullbr" || allowedTypes.some(t => t === "115" || t === "magnet"))) {
+    if (config?.enabled && config.secret && (id==="re0" || (config.secondarySecret&&allowedTypes.some(t => t === "115" || t === "magnet")))) {
       sources.push({ name: id, provider: new MetadataResourceProvider(id, allowedTypes) });
     }
   }

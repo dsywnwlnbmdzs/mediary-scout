@@ -33,3 +33,7 @@ Automatic TV/anime tasks preserve unresolved staged media when coverage is incom
 ### Patch 9 — Additional resource search sources
 
 Adds opt-in RE0/HDHive, Nullbr and self-hosted PanSou gying search adapters. All are disabled by default, use the administrator-only external service settings and per-service proxy policy, and feed the existing candidate merge, transfer and verification workflow. RE0 uses manually configured OAuth credentials and retrieves only already-unlocked resources. Nullbr uses the task TMDB ID. SeedHub and OAuth renewal are not implemented. See [resource source configuration](RESOURCE-SOURCES.md). Live provider behavior requires authorized account verification; publication remains gated by preview CI and image smoke tests.
+
+### Patch 10 — RE0 OAuth account binding
+
+RE0 adds owner-only application setup, browser authorization, single-use callback state, token exchange, on-use refresh, explicit account/points check, and local unlink. Credentials and refresh tokens stay server-side. Only the configured same-origin callback can complete binding. Changing application identity clears prior user tokens. Existing manual tokens remain supported. All requests use the existing opt-in proxy boundary; no automatic spending. No third-party application credentials are bundled. Single-process token rotation is serialized with administrator saves. See [configuration](RESOURCE-SOURCES.md).

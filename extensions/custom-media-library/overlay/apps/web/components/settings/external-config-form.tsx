@@ -15,6 +15,7 @@ export function ExternalConfigForm({action,revision,children}:{action:(form:Form
     setResult(null);
     start(async()=>{try{
       const res=await action(data);setResult(res);
+      if(res.ok&&res.redirectTo){window.location.assign(res.redirectTo);return;}
       if(res.ok){form.querySelectorAll<HTMLInputElement>('input[type="password"]').forEach(x=>{x.value="";});router.refresh();}
     }catch{setResult({ok:false,message:"保存失败，请重试。"});}});
   }

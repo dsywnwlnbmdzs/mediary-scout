@@ -1,6 +1,7 @@
-import {externalServiceSetting,parseExternalService,installExternalServiceReader,EXTERNAL_SERVICE_IDS,type ExternalServiceId,EXTERNAL_PROXY_SETTING,parseExternalProxy,installExternalProxyTransport} from "@media-track/workflow";
+import {externalServiceSetting,parseExternalService,installExternalServiceReader,EXTERNAL_SERVICE_IDS,type ExternalServiceId,EXTERNAL_PROXY_SETTING,parseExternalProxy,installExternalProxyTransport,installRe0TokenResolver} from "@media-track/workflow";
 import {Agent,ProxyAgent,type Dispatcher} from "undici";
 import {getWorkflowRepository} from "./workflow-runtime";
+import {resolveLiveRe0Config} from "./re0-oauth-server";
 
 /** Global app_settings only, deliberately not account-scoped settings. */
 export async function readInstanceExternalService(id:ExternalServiceId){
@@ -9,11 +10,12 @@ export async function readInstanceExternalService(id:ExternalServiceId){
 export function installInstanceExternalServices(){
   installExternalServiceReader(readInstanceExternalService);
   installExternalProxyTransport(readInstanceExternalProxy,dispatchExternalRequest);
+  installRe0TokenResolver(resolveLiveRe0Config);
 }
 export async function externalServiceAdminView(){
   return Promise.all(EXTERNAL_SERVICE_IDS.map(async id=>{
-    const {secret,secondarySecret,...config}=await readInstanceExternalService(id);
-    return {id,...config,secretSet:Boolean(secret),secondarySecretSet:Boolean(secondarySecret)};
+    const {secret,secondarySecret,re0RefreshToken,...config}=await readInstanceExternalService(id);
+    return {id,...config,secretSet:Boolean(secret),secondarySecretSet:Boolean(secondarySecret),re0RefreshSet:Boolean(re0RefreshToken)};
   }));
 }
 

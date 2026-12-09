@@ -12,7 +12,7 @@ export const EXTERNAL_SERVICE_DEFAULTS = {
   webSearch:{label:"AI 联网搜索（MCP）",endpoint:"https://search.parallel.ai/mcp"},
   jev:{label:"JEV 资源预筛",endpoint:"https://openrouter.ai/api/alpha/decisions",secretLabel:"API Key"},
   haisou:{label:"海搜",endpoint:"https://apiok.us/api/b9d1/search",secretLabel:"API Key"},
-  re0:{label:"影巢（RE0 / HDHive）",endpoint:"https://hdhive.com",secretLabel:"OpenAPI 应用 Secret",secondarySecretLabel:"本人 OAuth Access Token"},
+  re0:{label:"影巢（RE0 / HDHive）",endpoint:"https://hdhive.com",secretLabel:"OpenAPI 应用 Secret",secondarySecretLabel:"手动 Access Token（旧版兼容，可留空）"},
   nullbr:{label:"Nullbr",endpoint:"https://api.nullbr.com",secretLabel:"API Key",secondarySecretLabel:"App ID"},
   gying:{label:"观影（自建 PanSou gying 插件）",endpoint:""},
   prowlarr:{label:"Prowlarr",endpoint:"",secretLabel:"API Key"},
@@ -29,7 +29,32 @@ export type ExternalServiceId=keyof typeof EXTERNAL_SERVICE_DEFAULTS;
 export type LlmProtocol="chat"|"responses";
 export const LLM_REASONING_LEVELS=["default","none","low","medium","high","xhigh","max"] as const;
 export type LlmReasoningEffort=typeof LLM_REASONING_LEVELS[number];
-export interface ExternalServiceConfig {enabled:boolean;endpoint:string;secret:string;model:string;useProxy:boolean;secondarySecret?:string;protocol?:LlmProtocol;reasoningEffort?:LlmReasoningEffort;storeResponses?:boolean}
+export interface ExternalServiceConfig {enabled:boolean;endpoint:string;secret:string;model:string;useProxy:boolean;secondarySecret?:string;re0ClientId?:string;re0RedirectUri?:string;re0RefreshToken?:string;re0ExpiresAt?:number;re0Profile?:Re0Profile;protocol?:LlmProtocol;reasoningEffort?:LlmReasoningEffort;storeResponses?:boolean}
+export interface Re0Profile {nickname:string;points:number|null;checkedAt:number}
+export function normalizeRe0RedirectUri(value:string):string {
+  const raw=value.trim();
+  if(!raw)return "";
+  if(raw.length>2048)throw Error("无效影巢回调地址");
+  let u:URL;
+  try{u=new URL(raw);}catch{throw Error("无效影巢回调地址");}
+  if((u.protocol!=="https:"&&!(u.protocol==="http:"&&["localhost","127.0.0.1","[::1]"].includes(u.hostname)))||u.username||u.password||u.search||u.hash||u.pathname!=="/api/re0/oauth/callback")throw Error("无效影巢回调地址");
+  return u.href;
+}
+function re0Options(id:ExternalServiceId,raw:Record<string,unknown>):Partial<ExternalServiceConfig>{
+  if(id!=="re0")return {};
+  const re0ClientId=typeof raw.re0ClientId==="string"?raw.re0ClientId.trim():"";
+  const re0RedirectUri=normalizeRe0RedirectUri(typeof raw.re0RedirectUri==="string"?raw.re0RedirectUri:"");
+  const re0RefreshToken=typeof raw.re0RefreshToken==="string"?raw.re0RefreshToken.trim():"";
+  if(re0ClientId.length>512||re0RefreshToken.length>16384)throw Error("配置值过长");
+  const re0ExpiresAt=typeof raw.re0ExpiresAt==="number"&&Number.isFinite(raw.re0ExpiresAt)&&raw.re0ExpiresAt>0?raw.re0ExpiresAt:undefined;
+  const p=raw.re0Profile as Partial<Re0Profile>|undefined;
+  const re0Profile=p&&typeof p.nickname==="string"&&typeof p.checkedAt==="number"&&Number.isFinite(p.checkedAt)&&p.checkedAt>0?{nickname:p.nickname.slice(0,160),points:typeof p.points==="number"&&Number.isFinite(p.points)?p.points:null,checkedAt:p.checkedAt}:undefined;
+  return {re0ClientId,re0RedirectUri,...(re0RefreshToken?{re0RefreshToken}:{}),...(re0ExpiresAt?{re0ExpiresAt}:{}),...(re0Profile?{re0Profile}:{})};
+}
+export function re0ApplicationReady(config:ExternalServiceConfig):boolean {
+  try{return Boolean(config.secret&&config.re0ClientId&&config.re0RedirectUri&&new URL(config.endpoint).protocol==="https:"&&normalizeRe0RedirectUri(config.re0RedirectUri));}
+  catch{return false;}
+}
 function llmOptions(id:ExternalServiceId,raw:{protocol?:unknown;reasoningEffort?:unknown;storeResponses?:unknown}):Pick<ExternalServiceConfig,"protocol"|"reasoningEffort"|"storeResponses">{
   if(id!=="llm")return {};
   return {protocol:raw.protocol==="responses"?"responses":"chat",reasoningEffort:LLM_REASONING_LEVELS.includes(raw.reasoningEffort as LlmReasoningEffort)?raw.reasoningEffort as LlmReasoningEffort:"default",storeResponses:raw.storeResponses===true};
@@ -41,7 +66,7 @@ export function isExternalServiceId(id:unknown):id is ExternalServiceId{
 }
 export function externalServiceDefault(id:ExternalServiceId):ExternalServiceConfig{
   const d: {endpoint:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[id];
-  return {enabled:false,endpoint:d.endpoint,secret:"",model:d.model??"",useProxy:false,...(id==="re0"||id==="nullbr"?{secondarySecret:""}:{}),...llmOptions(id,{})};
+  return {enabled:false,endpoint:d.endpoint,secret:"",model:d.model??"",useProxy:false,...(id==="re0"||id==="nullbr"?{secondarySecret:""}:{}),...llmOptions(id,{}),...re0Options(id,{})};
 }
 export function normalizeServiceEndpoint(value:string):string{
   const trimmed=value.trim();
@@ -60,15 +85,15 @@ export function parseExternalService(id:ExternalServiceId,raw:string|null):Exter
     if(!v||typeof v!=="object"||typeof v.endpoint!=="string"||typeof v.secret!=="string"||typeof v.model!=="string")return def;
     const endpoint=normalizeServiceEndpoint(v.endpoint);
     const definition:{label:string;endpoint:string;secretLabel?:string;secondarySecretLabel?:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[id];
-    const secret=v.secret.trim(),model=v.model.trim(),options=llmOptions(id,v);
+    const secret=v.secret.trim(),model=v.model.trim(),options=llmOptions(id,v),oauth=re0Options(id,v);
     const secondarySecret=typeof v.secondarySecret==="string"?v.secondarySecret.trim():"";
     if(secret.length>16384||secondarySecret.length>16384||model.length>512)return def;
-    const ready=(id==="mediaRefresh"||Boolean(endpoint))&&(!definition.secretLabel||id==="llm"||Boolean(secret))&&(!definition.secondarySecretLabel||Boolean(secondarySecret))&&(id!=="llm"||Boolean(model));
+    const ready=(id==="mediaRefresh"||Boolean(endpoint))&&(!definition.secretLabel||id==="llm"||Boolean(secret))&&(!definition.secondarySecretLabel||Boolean(secondarySecret)||(id==="re0"&&re0ApplicationReady({...def,...oauth,endpoint,secret})))&&(id!=="llm"||Boolean(model))&&(id!=="re0"||new URL(endpoint).protocol==="https:");
     const validProtocol=id!=="llm"||v.protocol===undefined||v.protocol==="chat"||v.protocol==="responses";
-    return {enabled:v.enabled===true&&ready&&validProtocol,endpoint,secret,model,useProxy:v.useProxy===true,...(definition.secondarySecretLabel?{secondarySecret}:{}),...options};
+    return {enabled:v.enabled===true&&ready&&validProtocol,endpoint,secret,model,useProxy:v.useProxy===true,...(definition.secondarySecretLabel?{secondarySecret}:{}),...options,...oauth};
   }catch{return def;}
 }
-export function editExternalService(id:ExternalServiceId,prior:ExternalServiceConfig,input:{enabled:boolean;endpoint:string;secret:string;model:string;useProxy?:boolean;protocol?:string;reasoningEffort?:string;storeResponses?:boolean;clearSecret?:boolean;secondarySecret?:string;clearSecondarySecret?:boolean;reset?:boolean}):ExternalServiceConfig{
+export function editExternalService(id:ExternalServiceId,prior:ExternalServiceConfig,input:{enabled:boolean;endpoint:string;secret:string;model:string;useProxy?:boolean;protocol?:string;reasoningEffort?:string;storeResponses?:boolean;clearSecret?:boolean;secondarySecret?:string;clearSecondarySecret?:boolean;re0ClientId?:string;re0RedirectUri?:string;reset?:boolean}):ExternalServiceConfig{
   if(input.reset)return externalServiceDefault(id);
   const endpoint=normalizeServiceEndpoint(input.endpoint);
   const model=input.model.trim();
@@ -78,16 +103,21 @@ export function editExternalService(id:ExternalServiceId,prior:ExternalServiceCo
   // Changing URL never silently sends a previously saved credential to a new host.
   const secret=input.clearSecret?"":key||(endpoint===prior.endpoint?prior.secret:"");
   const definition: {label:string;endpoint:string;secretLabel?:string;secondarySecretLabel?:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[id];
-  const secondarySecret=input.clearSecondarySecret?"":(input.secondarySecret??"").trim()||(endpoint===prior.endpoint?prior.secondarySecret??"":"");
+  const oauth=id==="re0"?re0Options(id,{re0ClientId:input.re0ClientId??prior.re0ClientId??"",re0RedirectUri:input.re0RedirectUri??prior.re0RedirectUri??""}):{};
+  const sameApp=endpoint===prior.endpoint&&(id!=="re0"||(secret===prior.secret&&(oauth.re0ClientId??"")===(prior.re0ClientId??"")&&(oauth.re0RedirectUri??"")===(prior.re0RedirectUri??"")));
+  const manual=(input.secondarySecret??"").trim();
+  const secondarySecret=input.clearSecondarySecret?"":manual||(sameApp?prior.secondarySecret??"":"");
+  if(id==="re0"&&sameApp&&!manual&&!input.clearSecondarySecret&&secondarySecret)Object.assign(oauth,re0Options(id,{...prior,...oauth}));
+  if(id==="re0"&&input.enabled&&new URL(endpoint).protocol!=="https:")throw Error("影巢 API 必须使用 HTTPS");
   if(secondarySecret.length>16384)throw Error("配置值过长");
   if(input.enabled&&definition.secretLabel&&!secret&&id!=="llm")throw Error("启用前请填写凭据");
-  if(input.enabled&&definition.secondarySecretLabel&&!secondarySecret)throw Error("启用前请填写凭据");
+  if(input.enabled&&definition.secondarySecretLabel&&!secondarySecret&&!(id==="re0"&&re0ApplicationReady({...prior,...oauth,endpoint,secret})))throw Error("启用前请填写凭据");
   if(input.enabled&&id==="llm"&&!model)throw Error("启用前请填写模型名称");
   if(id==="llm"&&input.protocol!==undefined&&input.protocol!=="chat"&&input.protocol!=="responses")throw Error("无效 API 协议");
   if(id==="llm"&&input.reasoningEffort!==undefined&&!LLM_REASONING_LEVELS.includes(input.reasoningEffort as LlmReasoningEffort))throw Error("无效推理等级");
   const options=llmOptions(id,{protocol:input.protocol??prior.protocol,reasoningEffort:input.reasoningEffort??prior.reasoningEffort,storeResponses:input.storeResponses??prior.storeResponses});
   if(input.enabled&&id==="llm"&&options.protocol==="responses"&&!secret)throw Error("启用 Responses API 前请填写 API Key");
-  return {enabled:input.enabled===true,endpoint,secret,model,useProxy:input.useProxy===true,...(definition.secondarySecretLabel?{secondarySecret}:{}),...options};
+  return {enabled:input.enabled===true,endpoint,secret,model,useProxy:input.useProxy===true,...(definition.secondarySecretLabel?{secondarySecret}:{}),...options,...oauth};
 }
 type Reader=(id:ExternalServiceId)=>Promise<ExternalServiceConfig>;
 const registry=globalThis as typeof globalThis & {__mediaryExternalServiceReader?:Reader};
