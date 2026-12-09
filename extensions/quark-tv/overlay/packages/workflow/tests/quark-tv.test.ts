@@ -100,16 +100,17 @@ describe("explicit TV OAuth login",()=>{
    await expect(login.poll()).rejects.toThrow("LOGIN_EXPIRED");
    expect(fetcher).toHaveBeenCalledTimes(4);
  });
- it("retains the QR session across HTTP errors and transient failures before confirmation",async()=>{
+ it("retains the QR session across the observed HTTP 400/11003 and transient failures before confirmation",async()=>{
    let polls=0,exchanges=0;
    const fetcher=vi.fn(async(input:string|URL|Request)=>{
      const url=new URL(String(input));
      if(url.pathname==="/oauth/authorize")return Response.json({status:0,qr_data:qr,query_token:"q"});
      if(url.pathname==="/oauth/code"){
        expect(url.searchParams.get("query_token")).toBe("q");
-       if(++polls===1)return Response.json({status:401},{status:401});
-       if(polls===2)throw Error("temporary network failure");
-       if(polls===3)return Response.json({status:-1,errno:1});
+       ++polls;
+       if(polls<=5)return Response.json({status:-1,errno:11003},{status:400});
+       if(polls===6)return Response.json({status:-1},{status:503});
+       if(polls===7)throw Error("temporary network failure");
        return Response.json({status:0,code:"confirmed-code"});
      }
      exchanges++;
@@ -117,12 +118,42 @@ describe("explicit TV OAuth login",()=>{
    });
    const login=new QuarkTvLogin({tokenEndpoint:"https://relay.example.com/token",fetch:fetcher});
    await login.start();
+   for(let i=0;i<5;i++)expect(await login.poll()).toBeNull();
    await expect(login.poll()).rejects.toThrow("POLL_RETRY");
    await expect(login.poll()).rejects.toThrow("POLL_RETRY");
-   expect(await login.poll()).toBeNull();
    expect(exchanges).toBe(0);
    expect(await login.poll()).toMatchObject({accessToken:"a",refreshToken:"r"});
    expect(exchanges).toBe(1);
+ });
+ it("does not treat other 400/401 responses as a pending scan",async()=>{
+   for(const status of [400,401]){
+     const fetcher=vi.fn(async(input:string|URL|Request)=>{
+       const url=new URL(String(input));
+       if(url.pathname==="/oauth/authorize")return Response.json({status:0,qr_data:qr,query_token:"q"});
+       if(url.pathname==="/oauth/code")return Response.json({status:-1,errno:11004},{status});
+       throw Error("unexpected relay request");
+     });
+     const login=new QuarkTvLogin({tokenEndpoint:"https://relay.example.com/token",fetch:fetcher});
+     await login.start();
+     await expect(login.poll()).rejects.toThrow("POLL_REJECTED");
+     expect(fetcher).toHaveBeenCalledTimes(2);
+   }
+ });
+ it("never accepts the pending-scan HTTP 400 for QR creation, token exchange or file reads",async()=>{
+   const pending=()=>Response.json({status:-1,errno:11003},{status:400});
+   const start=new QuarkTvLogin({tokenEndpoint:"https://relay.example.com/token",fetch:async()=>pending()});
+   await expect(start.start()).rejects.toThrow("HTTP_400");
+   const c=new QuarkTvClient({credential,fetch:async()=>pending()});
+   await expect(c.list("0")).rejects.toThrow("HTTP_400");
+   const exchange=new QuarkTvLogin({tokenEndpoint:"https://relay.example.com/token",fetch:async(input:string|URL|Request)=>{
+     const url=new URL(String(input));
+     if(url.pathname==="/oauth/authorize")return Response.json({status:0,qr_data:qr,query_token:"q"});
+     if(url.pathname==="/oauth/code")return Response.json({status:0,code:"confirmed-code"});
+     return pending();
+   }});
+   await exchange.start();
+   await expect(exchange.poll()).rejects.toThrow("HTTP_400");
+   await expect(exchange.poll()).rejects.toThrow("LOGIN_EXPIRED");
  });
  it("requires an explicit legacy HTTP opt-in and never allows another HTTP destination",()=>{
    expect(()=>new QuarkTvLogin({tokenEndpoint:QUARK_TV_EXTSCREEN_ENDPOINT})).toThrow("HTTPS");

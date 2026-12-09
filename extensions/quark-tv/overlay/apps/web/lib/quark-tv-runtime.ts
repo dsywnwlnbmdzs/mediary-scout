@@ -156,7 +156,7 @@ export async function pollQuarkTvLogin(repo:WorkflowRepository,accountId:string,
       if(error instanceof Error&&error.message==="QUARK_TV_POLL_RETRY"){
         guard();return {loggedIn:false,retrying:true};
       }
-      if(error instanceof Error&&error.message==="QUARK_TV_LOGIN_EXPIRED")throw error;
+      if(error instanceof Error&&["QUARK_TV_LOGIN_EXPIRED","QUARK_TV_POLL_REJECTED"].includes(error.message))throw error;
       throw Error("QUARK_TV_LOGIN_EXCHANGE_FAILED");
     }
     if(!credential)return {loggedIn:false};

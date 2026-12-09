@@ -31,7 +31,7 @@ export async function POST(request:NextRequest){
     return json({ok:true});
   }catch(error){
     const code=error instanceof Error?error.message:"";
-    const message=code==="QUARK_TV_ACCOUNT_MISMATCH"?"TV 登录账号与已绑定的夸克网盘不一致。":code==="QUARK_TV_PROVISION_FIRST"?"请先连接夸克并完成媒体目录初始化。":code==="QUARK_TV_RELAY_CONSENT_REQUIRED"?"请先选择授权服务并确认其风险。":code==="QUARK_TV_LOGIN_EXPIRED"?"登录二维码已过期或取消，请重新获取。":code==="QUARK_TV_LOGIN_BUSY"?"登录会话已满，请稍后重试。":code==="QUARK_TV_LOGIN_EXCHANGE_FAILED"?"扫码授权码交换失败或结果不确定，请重新获取二维码；未覆盖原配置。":code==="QUARK_TV_LOGIN_VALIDATION_FAILED"?"已收到扫码授权，但读取网盘验证失败，请重新授权；未覆盖原配置。":code==="QUARK_TV_BINDING_CHANGED"||code==="QUARK_TV_CREDENTIAL_CHANGED"?"网盘绑定或授权配置已变更，请重新操作。":code==="QUARK_TV_NOT_ENABLED"?"请先完成 TV 授权。":"TV 授权或第三方接口请求失败，原配置未被覆盖。";
+    const message=code==="QUARK_TV_ACCOUNT_MISMATCH"?"TV 登录账号与已绑定的夸克网盘不一致。":code==="QUARK_TV_PROVISION_FIRST"?"请先连接夸克并完成媒体目录初始化。":code==="QUARK_TV_RELAY_CONSENT_REQUIRED"?"请先选择授权服务并确认其风险。":code==="QUARK_TV_LOGIN_EXPIRED"?"登录二维码已过期或取消，请重新获取。":code==="QUARK_TV_LOGIN_BUSY"?"登录会话已满，请稍后重试。":code==="QUARK_TV_POLL_REJECTED"?"夸克拒绝查询扫码授权状态（非等待扫码响应），请重新获取二维码；未覆盖原配置。":code==="QUARK_TV_LOGIN_EXCHANGE_FAILED"?"扫码授权码交换失败或结果不确定，请重新获取二维码；未覆盖原配置。":code==="QUARK_TV_LOGIN_VALIDATION_FAILED"?"已收到扫码授权，但读取网盘验证失败，请重新授权；未覆盖原配置。":code==="QUARK_TV_BINDING_CHANGED"||code==="QUARK_TV_CREDENTIAL_CHANGED"?"网盘绑定或授权配置已变更，请重新操作。":code==="QUARK_TV_NOT_ENABLED"?"请先完成 TV 授权。":"TV 授权或第三方接口请求失败，原配置未被覆盖。";
     return json({error:message},400);
   }
 }

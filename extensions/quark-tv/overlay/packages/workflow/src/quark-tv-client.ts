@@ -52,17 +52,24 @@ function signRequest(deviceId:string,path:string,method="GET"){
   return {time,reqId:createHash("md5").update(deviceId+time).digest("hex"),
     signature:createHash("sha256").update(method+"&"+path+"&"+time+"&"+SIGN_KEY).digest("hex")};
 }
-async function readTvJson(fetcher:typeof fetch,url:string|URL,init:RequestInit,signal?:AbortSignal):Promise<Json>{
+async function readTvJson(fetcher:typeof fetch,url:string|URL,init:RequestInit,signal?:AbortSignal,allowPendingPoll=false):Promise<Json>{
   try{
     const timeout=AbortSignal.timeout(15000);
     const response=await fetcher(url,{...init,redirect:"error",cache:"no-store",signal:signal?AbortSignal.any([signal,timeout]):timeout});
-    if(!response.ok)throw Error("QUARK_TV_HTTP_"+response.status);
+    // The QR poll is the only endpoint allowed to interpret HTTP 400 as a
+    // non-terminal state. A real unscanned session repeatedly returned
+    // {status:-1,errno:11003} with HTTP 400. All other endpoints stay strict.
+    if(!response.ok&&!(allowPendingPoll&&response.status===400))throw Error("QUARK_TV_HTTP_"+response.status);
     const reader=response.body?.getReader();
     if(!reader)throw Error("QUARK_TV_EMPTY_RESPONSE");
     const chunks:Buffer[]=[];let size=0;
     try{for(;;){const r=await reader.read();if(r.done)break;size+=r.value.byteLength;if(size>2*1024*1024){await reader.cancel();throw Error("QUARK_TV_RESPONSE_TOO_LARGE");}chunks.push(Buffer.from(r.value));}}
     finally{reader.releaseLock();}
-    return record(JSON.parse(Buffer.concat(chunks,size).toString("utf8")));
+    let data:Json;
+    try{data=record(JSON.parse(Buffer.concat(chunks,size).toString("utf8")));}
+    catch(error){if(!response.ok)throw Error("QUARK_TV_HTTP_"+response.status);throw error;}
+    if(!response.ok&&!(data.status===-1&&data.errno===11003))throw Error("QUARK_TV_HTTP_"+response.status);
+    return data;
   }catch(error){
     if(signal?.aborted)signal.throwIfAborted();
     if(error instanceof Error&&/^QUARK_TV_HTTP_\d{3}$/.test(error.message))throw error;
@@ -95,7 +102,7 @@ export class QuarkTvLogin{
     const {time,reqId,signature}=signRequest(this.deviceId,path);
     const url=new URL(BASE+path);
     url.search=new URLSearchParams({...DEVICE,device_id:this.deviceId,access_token:"",client_id:CLIENT_ID,scope:"netdisk",...params,req_id:reqId}).toString();
-    return readTvJson(this.fetcher,url,{method:"GET",headers:{Accept:"application/json","User-Agent":UA,"x-pan-tm":time,"x-pan-token":signature,"x-pan-client-id":CLIENT_ID}});
+    return readTvJson(this.fetcher,url,{method:"GET",headers:{Accept:"application/json","User-Agent":UA,"x-pan-tm":time,"x-pan-token":signature,"x-pan-client-id":CLIENT_ID}},undefined,path==="/oauth/code");
   }
   async start():Promise<string>{
     if(this.queryToken||this.used)throw Error("QUARK_TV_LOGIN_ALREADY_STARTED");
@@ -115,11 +122,12 @@ export class QuarkTvLogin{
     try {
       response=await this.auth("/oauth/code",{query_token:this.queryToken});
     } catch (error) {
-      // Quark may return non-2xx or time out while the phone has not confirmed.
-      // Only retry the read-only code poll; never replay a token exchange.
-      if(error instanceof Error&&/^(QUARK_TV_REQUEST_FAILED|QUARK_TV_HTTP_\d{3})$/.test(error.message))throw Error("QUARK_TV_POLL_RETRY");
-      throw error;
+      // Retry transport errors and transient HTTP statuses only. Do not hide
+      // other 4xx responses as if they were the observed pending-scan envelope.
+      if(error instanceof Error&&/^(QUARK_TV_REQUEST_FAILED|QUARK_TV_HTTP_(408|429|5\d{2}))$/.test(error.message))throw Error("QUARK_TV_POLL_RETRY");
+      throw Error("QUARK_TV_POLL_REJECTED");
     }
+    if(response.status===-1&&response.errno===11003)return null;
     // The unauthenticated polling response may carry a non-zero provider
     // status until the scan is confirmed. Never exchange a numeric status code.
     if((response.status!==undefined&&![0,200].includes(Number(response.status)))||Number(response.errno??0)!==0||typeof response.code!=="string"||!response.code.trim())return null;
