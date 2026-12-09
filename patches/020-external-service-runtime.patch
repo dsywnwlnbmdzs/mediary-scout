@@ -5,7 +5,7 @@ diff --git a/apps/web/lib/workflow-runtime.ts b/apps/web/lib/workflow-runtime.ts
  import { createHash, randomBytes } from "node:crypto";
 -import type { LanguageModel } from "ai";
 +import type { LanguageModel } from "ai";
-+import {externalServicePolicyActive,externalService,FallbackResourceProvider} from "@media-track/workflow";
++import {externalServicePolicyActive,externalService,FallbackResourceProvider,additionalResourceSources} from "@media-track/workflow";
  import { isAgentMemoryEnabled } from "./agent-memory-server";
  import { cache } from "react";
  import {
@@ -89,7 +89,7 @@ diff --git a/apps/web/lib/workflow-runtime.ts b/apps/web/lib/workflow-runtime.ts
    if (!(await isAutoUpdateEnabled(repository))) return;
    const time = await getAutoUpdateTime(repository);
    const { date, hhmm } = beijingDateTime();
-@@ -2524,7 +2536,19 @@
+@@ -2524,7 +2536,20 @@
      // supports magnets).
      const providerList: readonly string[] = typeof provider === "string" ? [provider] : provider;
      const { kinds, allowedTypes } = allowedResourceTypesForProviders(providerList);
@@ -103,6 +103,7 @@ diff --git a/apps/web/lib/workflow-runtime.ts b/apps/web/lib/workflow-runtime.ts
 +      else if(localProvider||publicProvider)sources.push((localProvider??publicProvider)!);
 +      if(kinds.includes("prowlarr")&&prowlarr?.enabled&&prowlarr.secret)sources.push({name:"prowlarr",provider:new ProwlarrResourceProvider({baseURL:prowlarr.endpoint,apiKey:prowlarr.secret})});
 +      if(haisou?.enabled&&haisou.secret)sources.push({name:"haisou",provider:new HaisouResourceProvider({apiKey:haisou.secret,endpoint:haisou.endpoint,allowedTypes})});
++      sources.push(...await additionalResourceSources(allowedTypes));
 +      if(!sources.length)return {search:async()=>{throw Error("未启用任何资源搜索源，请在设置中授权。");}};
 +      return sources.length===1?sources[0]!.provider:new CompositeResourceProvider({providers:sources});
 +    }
@@ -110,7 +111,7 @@ diff --git a/apps/web/lib/workflow-runtime.ts b/apps/web/lib/workflow-runtime.ts
        {
          name: "pansou",
          // 用户配了自建源(DB 或 compose 注入的 env)就包一层 fallback:自建源挂掉时
-@@ -3246,7 +3270,12 @@
+@@ -3246,7 +3271,12 @@
    repository: { getSetting(key: string): Promise<string | null> },
    env: NodeJS.ProcessEnv = process.env,
 -): Promise<{ apiKey?: string; baseURL?: string; modelId?: string; source: "db" | "env" | "free-preset" }> {

@@ -24,7 +24,7 @@ export async function ExternalServicesSection(){
         <button type="submit" className="secondary-button" name="operation" value="reset" formNoValidate>清空代理配置</button></div>
     </ExternalConfigForm>
     {rows.map(row=>{
-      const def:{label:string;endpoint:string;secretLabel?:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[row.id];
+      const def:{label:string;endpoint:string;secretLabel?:string;secondarySecretLabel?:string;model?:string}=EXTERNAL_SERVICE_DEFAULTS[row.id];
       return <ExternalConfigForm key={row.id} revision={JSON.stringify(row)} action={saveExternalServiceAction}>
         <input type="hidden" name="service" value={row.id}/>
         <div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"center",flexWrap:"wrap"}}><strong>{def.label}</strong>
@@ -42,6 +42,11 @@ export async function ExternalServicesSection(){
         {def.model!==undefined?<label>模型名称<input name="model" defaultValue={row.model} style={{width:"100%"}}/></label>:null}
         {def.secretLabel?<><label>{def.secretLabel}<input name="secret" type="password" autoComplete="new-password" placeholder={row.secretSet?"已保存，留空保留":"手动配置"} style={{width:"100%"}}/></label>
           {row.secretSet?<label><input type="checkbox" name="clearSecret"/> 清除已保存凭据</label>:null}</>:null}
+        {def.secondarySecretLabel?<><label>{def.secondarySecretLabel}<input name="secondarySecret" type="password" autoComplete="new-password" placeholder={row.secondarySecretSet?"已保存，留空保留":"手动配置"} style={{width:"100%"}}/></label>
+          {row.secondarySecretSet?<label><input type="checkbox" name="clearSecondarySecret"/> 清除第二项凭据</label>:null}</>:null}
+        {row.id==="re0"?<p className="panel-note">使用本人已授权的 OpenAPI 应用和 OAuth Token。自动搜索仅取本人已解锁资源，不自动解锁积分资源；Token 过期请重新授权后更新。</p>:null}
+        {row.id==="nullbr"?<p className="panel-note">按任务 TMDB ID 查询 115 分享和磁力，受账号配额限制。</p>:null}
+        {row.id==="gying"?<p className="panel-note">填写已安装 gying 插件并完成本人登录的自建 PanSou 地址。此入口仅请求 gying；普通 PanSou 的服务端插件配置仍由其管理员控制。</p>:null}
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button className="primary-button" type="submit" name="operation" value="save">保存</button>
           <button className="secondary-button" type="submit" name="operation" value="reset" formNoValidate>恢复作者默认值并关闭</button></div>
       </ExternalConfigForm>;

@@ -12,8 +12,8 @@ export function installInstanceExternalServices(){
 }
 export async function externalServiceAdminView(){
   return Promise.all(EXTERNAL_SERVICE_IDS.map(async id=>{
-    const {secret,...config}=await readInstanceExternalService(id);
-    return {id,...config,secretSet:Boolean(secret)};
+    const {secret,secondarySecret,...config}=await readInstanceExternalService(id);
+    return {id,...config,secretSet:Boolean(secret),secondarySecretSet:Boolean(secondarySecret)};
   }));
 }
 

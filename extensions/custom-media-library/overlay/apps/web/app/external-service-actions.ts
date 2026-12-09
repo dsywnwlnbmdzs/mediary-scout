@@ -20,7 +20,7 @@ export async function saveExternalServiceAction(form:FormData):Promise<ExternalS
       next=editExternalService(id,prior,{
         enabled:form.get("enabled")==="on",useProxy:form.get("useProxy")==="on",
         endpoint:String(form.get("endpoint")??prior.endpoint),secret:String(form.get("secret")??""),
-        model:String(form.get("model")??prior.model),clearSecret:form.get("clearSecret")==="on",reset,
+        model:String(form.get("model")??prior.model),clearSecret:form.get("clearSecret")==="on",secondarySecret:String(form.get("secondarySecret")??""),clearSecondarySecret:form.get("clearSecondarySecret")==="on",reset,
         ...(id==="llm"?{protocol:String(form.get("protocol")??prior.protocol??"chat"),reasoningEffort:String(form.get("reasoningEffort")??prior.reasoningEffort??"default"),storeResponses:form.get("storeResponses")==="on"}:{}),
       });
     }catch(e){return invalid(e);}

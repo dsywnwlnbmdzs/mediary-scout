@@ -1,0 +1,63 @@
+diff --git a/packages/workflow/src/ports.ts b/packages/workflow/src/ports.ts
+--- a/packages/workflow/src/ports.ts
++++ b/packages/workflow/src/ports.ts
+@@ -7,12 +7,18 @@
+ } from "./domain.js";
+ 
+-export interface ResourceProvider {
+-  /**
+-   * `workflowRunId`, when given, namespaces the returned snapshot/candidate ids
+-   * to that run. Content-hashing providers (PanSou) otherwise yield the SAME id
+-   * for identical results across runs, so a re-acquisition collides on the
+-   * global resource_snapshots primary key and the second run's snapshot is lost
+-   * — the same reason transfer-attempt ids are run-scoped.
+-   */
+-  search(input: { keyword: string; workflowRunId?: string }): Promise<ResourceSnapshot>;
++export interface ResourceSearchInput {
++  keyword: string;
++  workflowRunId?: string;
++  media?: { kind: "movie" | "tv"; tmdbId: number; seasons?: readonly number[] };
++}
++
++export interface ResourceProvider {
++  /**
++   * `workflowRunId`, when given, namespaces the returned snapshot/candidate ids
++   * to that run. Content-hashing providers (PanSou) otherwise yield the SAME id
++   * for identical results across runs, so a re-acquisition collides on the
++   * global resource_snapshots primary key and the second run's snapshot is lost
++   * — the same reason transfer-attempt ids are run-scoped.
++   */
++  search(input: ResourceSearchInput): Promise<ResourceSnapshot>;
+ }
+diff --git a/packages/workflow/src/acquisition-v2/orchestrator.ts b/packages/workflow/src/acquisition-v2/orchestrator.ts
+--- a/packages/workflow/src/acquisition-v2/orchestrator.ts
++++ b/packages/workflow/src/acquisition-v2/orchestrator.ts
+@@ -285,8 +285,16 @@
+   // Wrapping HERE (not at the call site) is what makes the pre-warm and every agent
+   // searchResources go through the same filter — they all funnel through this adapter.
+-  const searchProvider = request.jevJudge
+-    ? new JevPrefilterProvider({ inner: request.provider, target: jevTargetOf(request.target), judge: request.jevJudge })
+-    : request.provider;
++  const target = request.target;
++  const targetedProvider: ResourceProvider = { search: input => request.provider.search({
++    ...input,
++    ...(typeof target.tmdbId === "number" && target.tmdbId > 0 ? { media: {
++      kind: target.kind, tmdbId: target.tmdbId,
++      ...(target.kind === "tv" ? { seasons: target.seasons } : {}),
++    }} : {}),
++  }) };
++  const searchProvider = request.jevJudge
++    ? new JevPrefilterProvider({ inner: targetedProvider, target: jevTargetOf(request.target), judge: request.jevJudge })
++    : targetedProvider;
+   const provider = new RealResourceProviderV2({
+     provider: searchProvider,
+     registry,
+diff --git a/packages/workflow/src/index.ts b/packages/workflow/src/index.ts
+--- a/packages/workflow/src/index.ts
++++ b/packages/workflow/src/index.ts
+@@ -22,4 +22,5 @@
+ export * from "./pansou-provider.js";
+ export * from "./haisou-provider.js";
++export * from "./additional-resource-providers.js";
+ export * from "./prowlarr-provider.js";
+ export * from "./composite-provider.js";
