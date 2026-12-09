@@ -1,6 +1,7 @@
 import { NextResponse,type NextRequest } from "next/server";
 import { requireAuthenticatedAccountId,getWorkflowRepository } from "../../../../lib/workflow-runtime";
 import { configureQuarkTv,quarkTvStatus,parseQuarkTvRelay,startQuarkTvLogin,pollQuarkTvLogin,cancelQuarkTvLogin,setQuarkTvRelay } from "../../../../lib/quark-tv-runtime";
+import { isQuarkTvSameOrigin } from "../../../../lib/quark-tv-origin";
 const json=(body:unknown,status=200)=>NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});
 export async function GET(request:NextRequest){
   try{
@@ -9,8 +10,7 @@ export async function GET(request:NextRequest){
   }catch{return json({error:"无法读取夸克 TV 设置"},403);}
 }
 export async function POST(request:NextRequest){
-  const origin=request.headers.get("origin");
-  if(origin&&origin!==request.nextUrl.origin)return json({error:"请求来源不匹配"},403);
+  if(!isQuarkTvSameOrigin(request.headers))return json({error:"请求来源不匹配"},403);
   if(!request.headers.get("content-type")?.startsWith("application/json"))return json({error:"无效请求"},415);
   try{
     const accountId=await requireAuthenticatedAccountId();
